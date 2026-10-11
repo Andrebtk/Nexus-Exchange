@@ -2,9 +2,6 @@
 
 A full-stack exchange simulator featuring a high-performance Go limit-order-book matching engine (FIFO price-time priority) with REST + WebSocket APIs, PostgreSQL persistence, a live price oracle (Twelve Data), background market-maker bots, and a React trading UI.
 
-<p align="center">
-  <img src="system_architecture.svg" alt="Nexus System Architecture" width="800"/>
-</p>
 
 Live: https://nexus-trading-app.vercel.app/
 ## Features
