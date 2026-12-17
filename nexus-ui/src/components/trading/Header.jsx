@@ -1,52 +1,59 @@
-import { useNavigate } from 'react-router-dom';
-import { theme } from '../../theme';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { useAuth } from '../../context/useAuth';
+import { formatUSD } from '../../format';
+import { Logo } from '../Logo';
 
-const buttonStyle = {
-  padding: '8px 16px', color: 'white',
-  border: 'none', borderRadius: '6px', cursor: 'pointer',
-  fontSize: '14px', fontWeight: '600'
-};
+const STATUS_TEXT = { live: 'Live', waiting: 'Connecting', offline: 'Offline' };
 
-// Page title plus the user's avatar, balance and account buttons.
-export function Header({ user, onLogout, onLoginClick }) {
+// Top navigation bar shared by every page. `status` is the market-data
+// connection state, shown on the trading page only.
+export function Header({ status }) {
+  const { user, isAuthenticated, logout, toggleAuthModal } = useAuth();
   const navigate = useNavigate();
+  const signedIn = isAuthenticated && user;
 
   return (
-    <header style={{ marginBottom: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-      <h1 style={{ margin: 0, fontSize: '32px', fontWeight: '800', letterSpacing: '-0.5px' }}>Nexus Exchange</h1>
+    <header className="topbar">
+      <div className="topbar__inner">
+        <Link to="/" className="brand">
+          <Logo />
+          Nexus
+          <span className="brand__tag">Simulated</span>
+        </Link>
 
-      <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-        {user ? (
-          <>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <div style={{
-                width: '32px', height: '32px', backgroundColor: theme.accent,
-                borderRadius: '50%', display: 'flex', alignItems: 'center',
-                justifyContent: 'center', color: 'white', fontWeight: 'bold'
-              }}>
-                {user.username.charAt(0).toUpperCase()}
+        <nav className="nav">
+          <NavLink to="/" end className="nav__link">Trade</NavLink>
+          {signedIn && <NavLink to="/profile" className="nav__link">Portfolio</NavLink>}
+        </nav>
+
+        <div className="topbar__right">
+          {status && (
+            <div className={`status status--${status}`} title="Market data connection">
+              <span className="status__dot" />
+              <span className="status__text">{STATUS_TEXT[status]}</span>
+            </div>
+          )}
+
+          {signedIn ? (
+            <>
+              <div className="divider-v" />
+              <div className="account-chip">
+                <span className="account-chip__label">Cash balance</span>
+                <span className="account-chip__value num">{formatUSD(user.balance)}</span>
               </div>
-              <span style={{ color: theme.textMain, fontWeight: '500' }}>{user.username}</span>
-            </div>
-            <div style={{
-              backgroundColor: theme.panel, padding: '8px 16px', borderRadius: '6px',
-              border: `1px solid ${theme.border}`, fontSize: '14px'
-            }}>
-              <span style={{ color: theme.textMuted, fontSize: '12px' }}>Balance: </span>
-              <span style={{ color: theme.textMain, fontWeight: '600' }}>${user.balance?.toFixed(2) || '0.00'}</span>
-            </div>
-            <button onClick={() => navigate('/profile')} style={{ ...buttonStyle, backgroundColor: theme.accent }}>
-              👤 Profile
-            </button>
-            <button onClick={onLogout} style={{ ...buttonStyle, backgroundColor: theme.sell }}>
-              Logout
-            </button>
-          </>
-        ) : (
-          <button onClick={onLoginClick} style={{ ...buttonStyle, backgroundColor: theme.buy }}>
-            Login / Register
-          </button>
-        )}
+              <div className="account-chip topbar__user">
+                <span className="account-chip__label">Signed in as</span>
+                <span className="account-chip__value">{user.username}</span>
+              </div>
+              <button className="btn btn--sm" onClick={() => { logout(); navigate('/'); }}>Log out</button>
+            </>
+          ) : (
+            <>
+              <button className="btn btn--ghost btn--sm" onClick={() => toggleAuthModal('login')}>Log in</button>
+              <button className="btn btn--primary btn--sm" onClick={() => toggleAuthModal('register')}>Sign up</button>
+            </>
+          )}
+        </div>
       </div>
     </header>
   );

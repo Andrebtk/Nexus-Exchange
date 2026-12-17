@@ -1,52 +1,61 @@
-import { theme, panelStyle } from '../../theme';
+import { formatPrice, formatQty, formatUSD } from '../../format';
 
-const MAX_LEVELS = 8;
+// Levels rendered per side. Each side shows as many as fit its height.
+const LEVELS = 25;
 
-function Level({ side, price, quantity }) {
-  const color = side === 'Buy' ? theme.buy : theme.sell;
+// Adds a running total from the best price outwards.
+function withTotals(levels) {
+  let total = 0;
+  return levels.slice(0, LEVELS).map(l => ({ ...l, total: (total += l.quantity) }));
+}
+
+function Row({ side, level, maxTotal }) {
   return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: '"Roboto Mono", monospace', fontSize: '14px', margin: '6px 0' }}>
-      <span style={{ flex: 1, textAlign: 'left', color, fontWeight: 'bold' }}>{side}</span>
-      <span style={{ flex: 1, textAlign: 'center', color }}>{Math.round(price)}</span>
-      <span style={{ flex: 1, textAlign: 'right', color: theme.textMain }}>{quantity}</span>
+    <div className={`book__row book__row--${side} mono`}>
+      <div className="book__depth" style={{ width: `${(level.total / maxTotal) * 100}%` }} />
+      <span className="book__price">{formatPrice(level.price)}</span>
+      <span>{formatQty(level.quantity)}</span>
+      <span className="muted">{formatQty(level.total)}</span>
     </div>
   );
 }
 
-function Empty({ children }) {
-  return <div style={{ fontSize: '13px', color: theme.textMuted, textAlign: 'center', margin: '10px 0' }}>{children}</div>;
-}
-
-// Best asks above the mid-price, best bids below it.
+// Asks above the spread (best ask nearest the middle), bids below.
 export function OrderBook({ orderBook, currentPrice }) {
-  const asks = orderBook.asks || [];
-  const bids = orderBook.bids || [];
+  const asks = withTotals(orderBook.asks || []);
+  const bids = withTotals(orderBook.bids || []);
+  const maxTotal = Math.max(asks.at(-1)?.total ?? 0, bids.at(-1)?.total ?? 0, 1);
+  const spread = asks[0] && bids[0] ? asks[0].price - bids[0].price : null;
 
   return (
-    <div style={{ ...panelStyle, flex: '1 1 400px' }}>
-      <h3 style={{ marginTop: 0, borderBottom: `1px solid ${theme.border}`, paddingBottom: '15px', fontSize: '16px' }}>Order Book</h3>
-
-      <div style={{ display: 'flex', justifyContent: 'space-between', color: theme.textMuted, fontSize: '12px', marginBottom: '15px' }}>
-        <span style={{ flex: 1, textAlign: 'left' }}>Side</span>
-        <span style={{ flex: 1, textAlign: 'center' }}>Price (USD)</span>
-        <span style={{ flex: 1, textAlign: 'right' }}>Amount</span>
+    <section className="panel area-book book">
+      <div className="panel__head">
+        <h2 className="panel__title">Order book</h2>
+        <span className="panel__meta num">{asks.length} asks · {bids.length} bids</span>
       </div>
 
-      <div style={{ marginBottom: '10px' }}>
-        {asks.length > 0
-          ? asks.slice(0, MAX_LEVELS).reverse().map(ask => <Level key={`ask-${ask.price}`} side="Sell" {...ask} />)
-          : <Empty>No asks</Empty>}
+      <div className="book__row book__header">
+        <span>Price (USD)</span>
+        <span>Size</span>
+        <span>Total</span>
       </div>
 
-      <div style={{ textAlign: 'center', padding: '12px 0', borderTop: `1px dashed ${theme.border}`, borderBottom: `1px dashed ${theme.border}`, margin: '15px 0', color: currentPrice > 0 ? theme.textMain : theme.textMuted, fontSize: '18px', fontWeight: 'bold' }}>
-        {currentPrice > 0 ? `$${Math.round(currentPrice)}` : 'Spread'}
+      <div className="book__side book__side--asks">
+        {[...asks].reverse().map(level => (
+          <Row key={`a${level.price}`} side="ask" level={level} maxTotal={maxTotal} />
+        ))}
       </div>
 
-      <div>
-        {bids.length > 0
-          ? bids.slice(0, MAX_LEVELS).map(bid => <Level key={`bid-${bid.price}`} side="Buy" {...bid} />)
-          : <Empty>No bids</Empty>}
+      <div className="book__spread">
+        <span className="book__mid num">{currentPrice > 0 ? formatUSD(currentPrice) : '—'}</span>
+        <span className="panel__meta num">{spread != null ? `Spread ${formatPrice(spread)}` : 'No spread'}</span>
       </div>
-    </div>
+
+      <div className="book__side book__side--bids">
+        {bids.map(level => (
+          <Row key={`b${level.price}`} side="bid" level={level} maxTotal={maxTotal} />
+        ))}
+      </div>
+    </section>
   );
 }

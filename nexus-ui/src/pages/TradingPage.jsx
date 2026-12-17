@@ -1,21 +1,25 @@
 import { useState } from 'react';
 import { useAuth } from '../context/useAuth';
 import { API_URL, SYMBOLS, authHeaders } from '../config';
-import { theme } from '../theme';
 import { useMarketData } from '../hooks/useMarketData';
 import { useProfitLoss } from '../hooks/useProfitLoss';
 import { useStockOwnership } from '../hooks/useStockOwnership';
+import { useActiveOrders } from '../hooks/useActiveOrders';
 import { Header } from '../components/trading/Header';
-import { SymbolBar } from '../components/trading/SymbolBar';
+import { InstrumentBar } from '../components/trading/InstrumentBar';
 import { PriceChart } from '../components/trading/PriceChart';
-import { PnLCards } from '../components/trading/PnLCards';
+import { AccountSummary } from '../components/trading/AccountSummary';
 import { OrderBook } from '../components/trading/OrderBook';
 import { OrderForm } from '../components/trading/OrderForm';
+import { OpenOrders } from '../components/trading/OpenOrders';
+import { Positions } from '../components/trading/Positions';
+import { About } from '../components/trading/About';
+import { Footer } from '../components/Footer';
 
 const LAST_SYMBOL_KEY = 'lastVisitedSymbol';
 
 function TradingPage() {
-  const { user, logout, toggleAuthModal, setUser, isAuthenticated } = useAuth();
+  const { user, toggleAuthModal, setUser, isAuthenticated } = useAuth();
   const currentUser = isAuthenticated ? user : null;
 
   const [activeSymbol, setActiveSymbol] = useState(() => {
@@ -23,18 +27,21 @@ function TradingPage() {
     return SYMBOLS.includes(saved) ? saved : SYMBOLS[0];
   });
 
-  const { orderBook, currentPrice, priceHistory } = useMarketData(activeSymbol);
+  const { orderBook, currentPrice, priceHistory, status } = useMarketData(activeSymbol);
   const profitLoss = useProfitLoss(currentUser?.id);
   const { stockOwnership, refresh: refreshOwnership } = useStockOwnership(currentUser?.id);
+  const activeOrders = useActiveOrders(currentUser?.id);
 
   const selectSymbol = (symbol) => {
     setActiveSymbol(symbol);
     localStorage.setItem(LAST_SYMBOL_KEY, symbol);
   };
 
-  // After an order, refresh the balance in the header and the shares available to sell.
+  // After placing or cancelling an order, refresh the cash balance, the shares
+  // available to sell and the open orders.
   const handleOrderPlaced = async () => {
     refreshOwnership();
+    activeOrders.refresh();
     try {
       const res = await fetch(`${API_URL}/auth/me`, { headers: authHeaders() });
       if (res.ok) {
@@ -47,25 +54,51 @@ function TradingPage() {
   };
 
   return (
-    <div style={{ minHeight: '100vh', backgroundColor: theme.bg, color: theme.textMain, padding: '20px', boxSizing: 'border-box' }}>
-      <div style={{ maxWidth: '1100px', margin: '0 auto' }}>
-        <Header user={currentUser} onLogout={logout} onLoginClick={toggleAuthModal} />
-        <SymbolBar symbols={SYMBOLS} activeSymbol={activeSymbol} onSelect={selectSymbol} currentPrice={currentPrice} />
-        <PriceChart symbol={activeSymbol} priceHistory={priceHistory} />
-        {currentUser && <PnLCards profitLoss={profitLoss} />}
+    <div className="app app--fill">
+      <Header status={status} />
+      <main className="page">
+        <InstrumentBar
+          symbols={SYMBOLS}
+          activeSymbol={activeSymbol}
+          onSelect={selectSymbol}
+          currentPrice={currentPrice}
+          orderBook={orderBook}
+        />
 
-        <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap' }}>
+        <div className="trade-grid">
+          <PriceChart symbol={activeSymbol} priceHistory={priceHistory} status={status} />
           <OrderBook orderBook={orderBook} currentPrice={currentPrice} />
-          <OrderForm
+
+          <div className="area-side">
+            <OrderForm
+              user={currentUser}
+              symbol={activeSymbol}
+              currentPrice={currentPrice}
+              stockOwnership={stockOwnership}
+              onLoginClick={() => toggleAuthModal('login')}
+              onOrderPlaced={handleOrderPlaced}
+            />
+            {currentUser ? (
+              <>
+                <AccountSummary user={currentUser} profitLoss={profitLoss} />
+                <Positions stockOwnership={stockOwnership} onSelect={selectSymbol} />
+              </>
+            ) : (
+              <About />
+            )}
+          </div>
+
+          <OpenOrders
             user={currentUser}
             symbol={activeSymbol}
-            currentPrice={currentPrice}
-            stockOwnership={stockOwnership}
-            onLoginClick={toggleAuthModal}
-            onOrderPlaced={handleOrderPlaced}
+            orders={activeOrders.orders}
+            loading={activeOrders.loading}
+            onChanged={handleOrderPlaced}
+            onLoginClick={() => toggleAuthModal('login')}
           />
         </div>
-      </div>
+      </main>
+      <Footer />
     </div>
   );
 }

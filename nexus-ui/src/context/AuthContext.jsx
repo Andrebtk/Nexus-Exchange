@@ -6,7 +6,9 @@ import { AuthContext } from './useAuth';
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [showAuthModal, setShowAuthModal] = useState(false);
+  // null when closed, otherwise 'login' or 'register'.
+  const [authMode, setAuthMode] = useState(null);
+  const showAuthModal = authMode !== null;
   const [isAuthenticated, setIsAuthenticated] = useState(false);
 
   // Check for existing session on app load
@@ -54,7 +56,7 @@ export function AuthProvider({ children }) {
   const login = (userData) => {
     setUser(userData);
     setIsAuthenticated(true);
-    setShowAuthModal(false);
+    setAuthMode(null);
   };
 
   const logout = () => {
@@ -64,8 +66,9 @@ export function AuthProvider({ children }) {
     setIsAuthenticated(false);
   };
 
-  const toggleAuthModal = () => {
-    setShowAuthModal(!showAuthModal);
+  // Opens the sign-in dialog ('login' or 'register'), or closes it when open.
+  const toggleAuthModal = (mode = 'login') => {
+    setAuthMode(prev => (prev ? null : (typeof mode === 'string' ? mode : 'login')));
   };
 
       return (
@@ -81,7 +84,7 @@ export function AuthProvider({ children }) {
         }}>
           {children}
           {showAuthModal && (
-            <Auth onLoginSuccess={login} onClose={toggleAuthModal} />
+            <Auth initialMode={authMode} onLoginSuccess={login} onClose={() => setAuthMode(null)} />
           )}
         </AuthContext.Provider>
       );

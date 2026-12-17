@@ -5,6 +5,7 @@ import './index.css'
 import TradingPage from './pages/TradingPage'
 import ProfilePage from './pages/ProfilePage'
 import { AuthProvider } from './context/AuthContext'
+import { ColdStartNotice } from './components/ColdStartNotice'
 
 const router = createBrowserRouter([
   {
@@ -21,6 +22,7 @@ createRoot(document.getElementById('root')).render(
   <StrictMode>
     <AuthProvider>
       <RouterProvider router={router} />
+      <ColdStartNotice />
     </AuthProvider>
   </StrictMode>,
 )
