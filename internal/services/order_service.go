@@ -18,16 +18,16 @@ func NewOrderService(db *sql.DB) *OrderService {
 // Order is a row of the orders table. Quantity is the original order size;
 // FilledQuantity is how much of it has traded so far.
 type Order struct {
-	ID             int     `json:"id"`
-	UserID         int     `json:"user_id"`
-	Symbol         string  `json:"symbol"`
-	OrderType      string  `json:"order_type"`
-	Quantity       int     `json:"quantity"`
-	FilledQuantity int     `json:"filled_quantity"`
-	Price          float64 `json:"price"`
-	Status         string  `json:"status"`
-	CreatedAt      string  `json:"created_at"`
-	UpdatedAt      string  `json:"updated_at"`
+	ID             int    `json:"id"`
+	UserID         int    `json:"user_id"`
+	Symbol         string `json:"symbol"`
+	OrderType      string `json:"order_type"`
+	Quantity       int    `json:"quantity"`
+	FilledQuantity int    `json:"filled_quantity"`
+	Price          int64  `json:"price"` // limit price in cents
+	Status         string `json:"status"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 // Remaining returns the part of the order that has not traded yet.
@@ -35,11 +35,15 @@ func (o Order) Remaining() int {
 	return o.Quantity - o.FilledQuantity
 }
 
+// ErrOrderNotActive is returned when cancelling an order that has already
+// been filled or cancelled, or that belongs to someone else.
+var ErrOrderNotActive = errors.New("order is no longer active")
+
 // ErrSelfTrade is returned when a new order would match one of the same
 // user's own resting orders on the other side of the book.
 var ErrSelfTrade = errors.New("this order would trade against one of your own open orders; cancel it first or change the price")
 
-const orderColumns = `id, user_id, symbol, order_type, quantity, filled_quantity, price, status, created_at, updated_at`
+const orderColumns = `id, user_id, symbol, order_type, quantity, filled_quantity, price_cents, status, created_at, updated_at`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -73,8 +77,8 @@ func (s *OrderService) queryOrders(query string, args ...any) ([]Order, error) {
 
 // lockUser locks the user's row for the rest of tx, so order checks for the
 // same user (balance, holdings, self-trade) cannot interleave.
-func lockUser(tx *sql.Tx, userID int) (balance float64, err error) {
-	err = tx.QueryRow("SELECT balance FROM users WHERE id = $1 FOR UPDATE", userID).Scan(&balance)
+func lockUser(tx *sql.Tx, userID int) (balance int64, err error) {
+	err = tx.QueryRow("SELECT balance_cents FROM users WHERE id = $1 FOR UPDATE", userID).Scan(&balance)
 	if err != nil {
 		return 0, fmt.Errorf("failed to lock user: %v", err)
 	}
@@ -83,12 +87,12 @@ func lockUser(tx *sql.Tx, userID int) (balance float64, err error) {
 
 // wouldSelfTrade reports whether the user has a resting order on the opposite
 // side that a new order at price would match against.
-func wouldSelfTrade(tx *sql.Tx, userID int, symbol string, isBuy bool, price float64) (bool, error) {
+func wouldSelfTrade(tx *sql.Tx, userID int, symbol string, isBuy bool, price int64) (bool, error) {
 	query := `SELECT EXISTS (SELECT 1 FROM orders WHERE user_id = $1 AND symbol = $2
-		AND status = 'active' AND order_type = 'SELL' AND price <= $3)`
+		AND status = 'active' AND order_type = 'SELL' AND price_cents <= $3)`
 	if !isBuy {
 		query = `SELECT EXISTS (SELECT 1 FROM orders WHERE user_id = $1 AND symbol = $2
-		AND status = 'active' AND order_type = 'BUY' AND price >= $3)`
+		AND status = 'active' AND order_type = 'BUY' AND price_cents >= $3)`
 	}
 	var exists bool
 	if err := tx.QueryRow(query, userID, symbol, price).Scan(&exists); err != nil {
@@ -97,9 +101,9 @@ func wouldSelfTrade(tx *sql.Tx, userID int, symbol string, isBuy bool, price flo
 	return exists, nil
 }
 
-func insertOrder(tx *sql.Tx, userID int, symbol, orderType string, quantity int, price float64) (*Order, error) {
+func insertOrder(tx *sql.Tx, userID int, symbol, orderType string, quantity int, price int64) (*Order, error) {
 	row := tx.QueryRow(`
-		INSERT INTO orders (user_id, symbol, order_type, quantity, price, status)
+		INSERT INTO orders (user_id, symbol, order_type, quantity, price_cents, status)
 		VALUES ($1, $2, $3, $4, $5, 'active')
 		RETURNING `+orderColumns,
 		userID, symbol, orderType, quantity, price)
@@ -110,8 +114,9 @@ func insertOrder(tx *sql.Tx, userID int, symbol, orderType string, quantity int,
 	return &o, nil
 }
 
-// PlaceBuyOrderAtomically checks and deducts the balance and creates the order in one transaction.
-func (s *OrderService) PlaceBuyOrderAtomically(userID int, symbol string, quantity int, price float64) (*Order, error) {
+// PlaceBuyOrderAtomically creates a buy order and reserves its full cost
+// (quantity x limit price) from the user's cash, in one transaction.
+func (s *OrderService) PlaceBuyOrderAtomically(userID int, symbol string, quantity int, price int64) (*Order, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %v", err)
@@ -129,17 +134,18 @@ func (s *OrderService) PlaceBuyOrderAtomically(userID int, symbol string, quanti
 		return nil, ErrSelfTrade
 	}
 
-	requiredBalance := float64(quantity) * price
-	if balance < requiredBalance {
-		return nil, fmt.Errorf("insufficient balance. Required: $%.2f, Available: $%.2f", requiredBalance, balance)
-	}
-
-	if _, err = tx.Exec("UPDATE users SET balance = balance - $1 WHERE id = $2", requiredBalance, userID); err != nil {
-		return nil, fmt.Errorf("failed to deduct balance: %v", err)
+	cost := int64(quantity) * price
+	if balance < cost {
+		return nil, fmt.Errorf("insufficient balance. Required: %s, Available: %s", FormatCents(cost), FormatCents(balance))
 	}
 
 	order, err := insertOrder(tx, userID, symbol, "BUY", quantity, price)
 	if err != nil {
+		return nil, err
+	}
+	if err := postJournal(tx, "reserve", fmt.Sprintf("order:%d", order.ID),
+		Entry{AccountCash, userID, -cost},
+		Entry{AccountReserved, userID, cost}); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -149,7 +155,7 @@ func (s *OrderService) PlaceBuyOrderAtomically(userID int, symbol string, quanti
 }
 
 // PlaceSellOrderAtomically checks the user has enough unreserved shares and creates the order in one transaction.
-func (s *OrderService) PlaceSellOrderAtomically(userID int, symbol string, quantity int, price float64) (*Order, error) {
+func (s *OrderService) PlaceSellOrderAtomically(userID int, symbol string, quantity int, price int64) (*Order, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %v", err)
@@ -250,32 +256,36 @@ func (s *OrderService) GetOrderByID(orderID int) (*Order, error) {
 	return &o, nil
 }
 
-// RecordFill adds a fill to an order and marks it completed once fully filled.
-func (s *OrderService) RecordFill(orderID int, quantity int) error {
-	_, err := s.db.Exec(`
-		UPDATE orders
-		SET filled_quantity = filled_quantity + $1,
-		    status = CASE WHEN status = 'active' AND filled_quantity + $1 >= quantity THEN 'completed' ELSE status END,
-		    updated_at = CURRENT_TIMESTAMP
-		WHERE id = $2`,
-		quantity, orderID)
+// CancelOrder marks the user's order cancelled and, for a buy order, returns
+// the cash still reserved for its unfilled quantity, in one transaction.
+// remaining is the quantity the matching engine still held for the order.
+func (s *OrderService) CancelOrder(orderID, userID, remaining int) error {
+	tx, err := s.db.Begin()
 	if err != nil {
-		log.Printf("Failed to record fill of %d on order %d: %v", quantity, orderID, err)
+		return fmt.Errorf("failed to begin transaction: %v", err)
 	}
-	return err
-}
+	defer tx.Rollback()
 
-// CancelOrder marks an order cancelled if it is still active.
-func (s *OrderService) CancelOrder(orderID int) error {
-	res, err := s.db.Exec(`
+	var orderType string
+	var price int64
+	err = tx.QueryRow(`
 		UPDATE orders SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
-		WHERE id = $1 AND status = 'active'`, orderID)
+		WHERE id = $1 AND user_id = $2 AND status = 'active'
+		RETURNING order_type, price_cents`, orderID, userID).Scan(&orderType, &price)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrOrderNotActive
+	}
 	if err != nil {
-		log.Printf("Failed to cancel order %d: %v", orderID, err)
-		return err
+		return fmt.Errorf("failed to cancel order %d: %v", orderID, err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("order %d is no longer active", orderID)
+
+	if orderType == "BUY" && remaining > 0 {
+		released := int64(remaining) * price
+		if err := postJournal(tx, "release", fmt.Sprintf("order:%d", orderID),
+			Entry{AccountReserved, userID, -released},
+			Entry{AccountCash, userID, released}); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit()
 }

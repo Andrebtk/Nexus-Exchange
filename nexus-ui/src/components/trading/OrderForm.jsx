@@ -1,10 +1,16 @@
 import { useState } from 'react';
 import { API_URL, authHeaders } from '../../config';
-import { formatQty, formatUSD } from '../../format';
+import { centsToInput, formatQty, formatUSD, parseCents } from '../../format';
 
-// Prices are whole dollars: drop anything after a decimal point or comma.
-function wholeDollars(value) {
+// Quantities are whole shares: drop anything after a decimal point or comma.
+function wholeNumber(value) {
   return value.replace(',', '.').split('.')[0];
+}
+
+// Prices allow up to two decimals (cents); a comma counts as a decimal point.
+function priceInput(value) {
+  const [whole, cents] = value.replace(',', '.').split('.');
+  return cents === undefined ? whole : `${whole}.${cents.slice(0, 2)}`;
 }
 
 // Limit order entry. Calls onOrderPlaced after the API accepts an order.
@@ -16,7 +22,8 @@ export function OrderForm({ user, symbol, currentPrice, stockOwnership, onLoginC
   const [message, setMessage] = useState(null); // { type: 'error' | 'success', text }
 
   const owned = stockOwnership[symbol] ?? 0;
-  const total = (parseInt(price, 10) || 0) * (parseInt(quantity, 10) || 0);
+  const priceCents = parseCents(price);
+  const total = (priceCents ?? 0) * (parseInt(quantity, 10) || 0); // cents
   const side = isBuy ? 'buy' : 'sell';
 
   const chooseSide = (buy) => {
@@ -31,11 +38,16 @@ export function OrderForm({ user, symbol, currentPrice, stockOwnership, onLoginC
       return;
     }
 
+    if (!priceCents) {
+      setMessage({ type: 'error', text: 'Enter a price above zero, with at most two decimals.' });
+      return;
+    }
+
     const order = {
       symbol,
       isBuy,
       quantity: parseInt(quantity, 10),
-      price: parseInt(price, 10)
+      price_cents: priceCents
     };
 
     setSubmitting(true);
@@ -50,7 +62,7 @@ export function OrderForm({ user, symbol, currentPrice, stockOwnership, onLoginC
       if (res.ok) {
         setMessage({
           type: 'success',
-          text: `${isBuy ? 'Buy' : 'Sell'} order placed: ${formatQty(order.quantity)} ${symbol} at ${formatUSD(order.price)}.`
+          text: `${isBuy ? 'Buy' : 'Sell'} order placed: ${formatQty(order.quantity)} ${symbol} at ${formatUSD(order.price_cents)}.`
         });
         setPrice('');
         setQuantity('');
@@ -86,7 +98,7 @@ export function OrderForm({ user, symbol, currentPrice, stockOwnership, onLoginC
           <div className="field__top">
             <label className="field__label" htmlFor="order-price">Limit price</label>
             {currentPrice > 0 && (
-              <button type="button" className="link-btn" onClick={() => setPrice(String(Math.round(currentPrice)))}>
+              <button type="button" className="link-btn" onClick={() => setPrice(centsToInput(currentPrice))}>
                 Use mid {formatUSD(Math.round(currentPrice))}
               </button>
             )}
@@ -95,12 +107,12 @@ export function OrderForm({ user, symbol, currentPrice, stockOwnership, onLoginC
             <input
               id="order-price"
               type="number"
-              inputMode="numeric"
-              min="1"
-              step="1"
-              placeholder="0"
+              inputMode="decimal"
+              min="0.01"
+              step="0.01"
+              placeholder="0.00"
               value={price}
-              onChange={(e) => setPrice(wholeDollars(e.target.value))}
+              onChange={(e) => setPrice(priceInput(e.target.value))}
               required
             />
             <span className="input__suffix">USD</span>
@@ -125,7 +137,7 @@ export function OrderForm({ user, symbol, currentPrice, stockOwnership, onLoginC
               step="1"
               placeholder="0"
               value={quantity}
-              onChange={(e) => setQuantity(wholeDollars(e.target.value))}
+              onChange={(e) => setQuantity(wholeNumber(e.target.value))}
               required
             />
             <span className="input__suffix">Shares</span>

@@ -342,7 +342,7 @@ func TestSnapshotConcurrentWithMatching(t *testing.T) {
 // TestRouteOrderConcurrentSymbols routes bot and user orders on several
 // symbols from many goroutines while reading the books (run with -race).
 func TestRouteOrderConcurrentSymbols(t *testing.T) {
-	ex := NewExchange(nil, nil, nil, nil)
+	ex := NewExchange(nil)
 	symbols := []string{"AAPL", "MSFT", "NVDA", "TSLA"}
 
 	var wg sync.WaitGroup

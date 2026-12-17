@@ -6,10 +6,10 @@ type PostgresUser struct {
 	ID           int       `json:"id"`
 	Username     string    `json:"username"`
 	Email        string    `json:"email"`
-	PasswordHash string    `json:"-"` // Never expose password hash in JSON
-	Balance      float64   `json:"balance"`
-	Profit       float64   `json:"profit"`
-	Loss         float64   `json:"loss"`
+	PasswordHash string    `json:"-"`       // Never expose password hash in JSON
+	Balance      int64     `json:"balance"` // cents
+	Profit       int64     `json:"profit"`  // realized gains, cents
+	Loss         int64     `json:"loss"`    // realized losses, cents (zero or negative)
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -29,8 +29,8 @@ type UserResponse struct {
 	ID        int       `json:"id"`
 	Username  string    `json:"username"`
 	Email     string    `json:"email"`
-	Balance   float64   `json:"balance"`
-	Profit    float64   `json:"profit"`
-	Loss      float64   `json:"loss"`
+	Balance   int64     `json:"balance"` // cents
+	Profit    int64     `json:"profit"`
+	Loss      int64     `json:"loss"`
 	CreatedAt time.Time `json:"created_at"`
 }

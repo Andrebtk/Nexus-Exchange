@@ -12,7 +12,7 @@ import (
 type Trade struct {
 	ID       int64     `json:"id"`
 	Symbol   string    `json:"symbol"`
-	Price    uint64    `json:"price"`
+	Price    uint64    `json:"price"` // cents
 	Quantity int       `json:"quantity"`
 	Side     string    `json:"side"`
 	User     bool      `json:"user"`
@@ -23,7 +23,7 @@ type Trade struct {
 // start as a Unix timestamp in seconds.
 type Candle struct {
 	Time   int64  `json:"time"`
-	Open   uint64 `json:"open"`
+	Open   uint64 `json:"open"` // prices in cents
 	High   uint64 `json:"high"`
 	Low    uint64 `json:"low"`
 	Close  uint64 `json:"close"`

@@ -101,7 +101,7 @@ func seedBook(symbols []string, place func(*Order)) int64 {
 // newBenchExchange returns an exchange with no database services, seeded with
 // resting liquidity. It returns the seeded quantity.
 func newBenchExchange(symbols []string) (*Exchange, int64) {
-	ex := NewExchange(nil, nil, nil, nil)
+	ex := NewExchange(nil)
 	return ex, seedBook(symbols, ex.RouteOrder)
 }
 

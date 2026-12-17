@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// TradeService saves executed trades so the trade tape and price chart
-// survive restarts.
+// TradeService reads back saved trades so the trade tape and price chart
+// survive restarts. Trades are written by SettlementService.
 type TradeService struct {
 	db *sql.DB
 }
@@ -19,27 +19,25 @@ func NewTradeService(db *sql.DB) *TradeService {
 type StoredTrade struct {
 	ID         int64
 	Symbol     string
-	Price      uint64
+	Price      int64 // cents
 	Quantity   int
 	TakerSide  string
 	User       bool
 	ExecutedAt time.Time
 }
 
-// RecordTrade saves one trade.
-// user is true when a real user, not a bot, was on either side.
-func (s *TradeService) RecordTrade(symbol string, price uint64, quantity int, takerSide string, user bool, at time.Time) error {
-	_, err := s.db.Exec(
-		`INSERT INTO trades (symbol, price, quantity, taker_side, involves_user, executed_at) VALUES ($1, $2, $3, $4, $5, $6)`,
-		symbol, price, quantity, takerSide, user, at,
-	)
-	return err
+// LastTradeID returns the highest trade ID saved, so new trade IDs continue
+// after it.
+func (s *TradeService) LastTradeID() (int64, error) {
+	var id int64
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM trades`).Scan(&id)
+	return id, err
 }
 
 // TradesSince returns every trade executed after since, oldest first.
 func (s *TradeService) TradesSince(since time.Time) ([]StoredTrade, error) {
 	rows, err := s.db.Query(
-		`SELECT id, symbol, price, quantity, taker_side, involves_user, executed_at
+		`SELECT id, symbol, price_cents, quantity, taker_side, involves_user, executed_at
 		 FROM trades WHERE executed_at > $1 ORDER BY id`, since)
 	if err != nil {
 		return nil, err

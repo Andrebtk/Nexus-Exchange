@@ -11,57 +11,61 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// LeaderboardEntry is one ranked trader. Total P&L is equity minus the
-// starting cash; it equals realized plus unrealized P&L.
+// LeaderboardEntry is one ranked trader; money is in cents. Total P&L is
+// equity minus the starting cash; it equals realized plus unrealized P&L.
 type LeaderboardEntry struct {
 	Rank         int     `json:"rank"`
 	Username     string  `json:"username"`
-	Equity       float64 `json:"equity"`
-	TotalPL      float64 `json:"total_pl"`
+	Equity       int64   `json:"equity"`
+	TotalPL      int64   `json:"total_pl"`
 	ReturnPct    float64 `json:"return_pct"`
-	RealizedPL   float64 `json:"realized_pl"`
-	UnrealizedPL float64 `json:"unrealized_pl"`
+	RealizedPL   int64   `json:"realized_pl"`
+	UnrealizedPL int64   `json:"unrealized_pl"`
 	FilledOrders int     `json:"filled_orders"`
 }
 
 const leaderboardSize = 50
 
-func round2(x float64) float64 { return math.Round(x*100) / 100 }
-
-// markPrice values shares of a symbol: the best bid (what they could be sold
-// for now), else the last trade, else the holder's own average cost.
-func markPrice(ex *engine.Exchange, symbol string, averageCost float64) float64 {
+// markPrice is what one share of a symbol is worth now, in cents: the best
+// bid (what it could be sold for), else the last trade. ok is false when the
+// symbol has neither.
+func markPrice(ex *engine.Exchange, symbol string) (price int64, ok bool) {
 	if ob := ex.GetOrderBook(symbol); ob != nil {
 		if bids, _ := ob.Snapshot(); len(bids) > 0 {
-			return float64(bids[0].Price)
+			return int64(bids[0].Price), true
 		}
 	}
 	if p, ok := ex.LastPrice(symbol); ok {
-		return float64(p)
+		return int64(p), true
 	}
-	return averageCost
+	return 0, false
 }
 
 // buildLeaderboard ranks traders by total P&L, best first, and keeps the top
-// leaderboardSize. Ties go to the trader with more filled orders.
-func buildLeaderboard(traders []services.TraderAccount, price func(symbol string, averageCost float64) float64) []LeaderboardEntry {
+// leaderboardSize. Ties go to the trader with more filled orders. Shares with
+// no market price are valued at what they cost.
+func buildLeaderboard(traders []services.TraderAccount, price func(symbol string) (int64, bool)) []LeaderboardEntry {
 	entries := make([]LeaderboardEntry, 0, len(traders))
 	for _, t := range traders {
-		var positions, cost float64
+		var positions, cost int64
 		for symbol, qty := range t.Holdings {
-			avg := t.AverageCost[symbol]
-			positions += float64(qty) * price(symbol, avg)
-			cost += float64(qty) * avg
+			paid := t.CostBasis[symbol]
+			if p, ok := price(symbol); ok {
+				positions += int64(qty) * p
+			} else {
+				positions += paid
+			}
+			cost += paid
 		}
 		equity := t.Cash + t.ReservedCash + positions
-		total := equity - services.StartingBalance
+		total := equity - services.StartingBalanceCents
 		entries = append(entries, LeaderboardEntry{
 			Username:     t.Username,
-			Equity:       round2(equity),
-			TotalPL:      round2(total),
-			ReturnPct:    round2(total / services.StartingBalance * 100),
-			RealizedPL:   round2(t.RealizedPL),
-			UnrealizedPL: round2(positions - cost),
+			Equity:       equity,
+			TotalPL:      total,
+			ReturnPct:    math.Round(float64(total)/float64(services.StartingBalanceCents)*10000) / 100,
+			RealizedPL:   t.RealizedPL,
+			UnrealizedPL: positions - cost,
 			FilledOrders: t.FilledOrders,
 		})
 	}
@@ -91,11 +95,11 @@ func GetLeaderboardHandler(ex *engine.Exchange, lb *services.LeaderboardService)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load leaderboard"})
 			return
 		}
-		entries := buildLeaderboard(traders, func(symbol string, avg float64) float64 {
-			return markPrice(ex, symbol, avg)
+		entries := buildLeaderboard(traders, func(symbol string) (int64, bool) {
+			return markPrice(ex, symbol)
 		})
 		c.JSON(http.StatusOK, gin.H{
-			"starting_balance": services.StartingBalance,
+			"starting_balance": services.StartingBalanceCents,
 			"traders":          entries,
 		})
 	}

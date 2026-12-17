@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { formatQty } from '../../format';
+import { formatAxisPrice, formatPrice, formatQty } from '../../format';
 
 // Layout of the drawing, in pixels.
 const AXIS_W = 56;     // price axis on the right
@@ -15,7 +15,7 @@ function niceStep(range, target = 5) {
   const raw = range / target;
   const mag = 10 ** Math.floor(Math.log10(raw));
   const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw) ?? 10 * mag;
-  return Math.max(1, step); // prices are whole dollars
+  return Math.max(1, step); // prices are in cents
 }
 
 function formatTime(unixSeconds, withSeconds) {
@@ -64,7 +64,7 @@ export function CandleChart({ candles, intervalSeconds }) {
     hi = Math.max(hi, c.high);
     maxVol = Math.max(maxVol, c.volume);
   }
-  const pad = Math.max(1, (hi - lo) * 0.08);
+  const pad = Math.max(100, (hi - lo) * 0.08); // at least $1
   const yMin = lo - pad;
   const yMax = hi + pad;
   const yAt = (p) => TOP + ((yMax - p) / (yMax - yMin)) * priceH;
@@ -100,10 +100,10 @@ export function CandleChart({ candles, intervalSeconds }) {
           {shown && (
             <div className="candle-legend num">
               <span>{formatTime(shown.time, withSeconds)}</span>
-              <span>O <b>{shown.open}</b></span>
-              <span>H <b>{shown.high}</b></span>
-              <span>L <b>{shown.low}</b></span>
-              <span>C <b className={shown.close >= shown.open ? 'up' : 'down'}>{shown.close}</b></span>
+              <span>O <b>{formatPrice(shown.open)}</b></span>
+              <span>H <b>{formatPrice(shown.high)}</b></span>
+              <span>L <b>{formatPrice(shown.low)}</b></span>
+              <span>C <b className={shown.close >= shown.open ? 'up' : 'down'}>{formatPrice(shown.close)}</b></span>
               <span>Vol <b>{formatQty(shown.volume)}</b></span>
             </div>
           )}
@@ -113,7 +113,7 @@ export function CandleChart({ candles, intervalSeconds }) {
             {ticks.map(p => (
               <g key={p}>
                 <line className="cc-grid" x1={0} x2={plotW} y1={yAt(p)} y2={yAt(p)} />
-                <text className="cc-axis" x={plotW + 8} y={yAt(p) + 4}>${p}</text>
+                <text className="cc-axis" x={plotW + 8} y={yAt(p) + 4}>{formatAxisPrice(p)}</text>
               </g>
             ))}
             <line className="cc-grid" x1={0} x2={plotW} y1={volTop - GAP / 2} y2={volTop - GAP / 2} />
@@ -147,7 +147,7 @@ export function CandleChart({ candles, intervalSeconds }) {
               <g className={last.close >= last.open ? 'cc-up' : 'cc-down'}>
                 <line className="cc-last" x1={0} x2={plotW} y1={yAt(last.close)} y2={yAt(last.close)} />
                 <rect className="cc-tag" x={plotW + 1} y={yAt(last.close) - 9} width={AXIS_W - 2} height={18} rx={2} />
-                <text className="cc-tag-text" x={plotW + 8} y={yAt(last.close) + 4}>${last.close}</text>
+                <text className="cc-tag-text" x={plotW + 8} y={yAt(last.close) + 4}>{formatAxisPrice(last.close)}</text>
               </g>
             )}
 
@@ -159,7 +159,7 @@ export function CandleChart({ candles, intervalSeconds }) {
                   <>
                     <line x1={0} x2={plotW} y1={hover.y} y2={hover.y} />
                     <rect className="cc-cross-tag" x={plotW + 1} y={hover.y - 9} width={AXIS_W - 2} height={18} rx={2} />
-                    <text className="cc-tag-text" x={plotW + 8} y={hover.y + 4}>${priceAt(hover.y).toFixed(0)}</text>
+                    <text className="cc-tag-text" x={plotW + 8} y={hover.y + 4}>{formatAxisPrice(priceAt(hover.y))}</text>
                   </>
                 )}
               </g>

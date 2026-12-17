@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -114,8 +113,8 @@ func GetOrderBookHandler(ex *engine.Exchange) gin.HandlerFunc {
 		}
 
 		type PriceLevel struct {
-			Price    float64 `json:"price"`
-			Quantity int     `json:"quantity"`
+			Price    uint64 `json:"price"` // cents
+			Quantity int    `json:"quantity"`
 		}
 
 		// Snapshot reads the book under its lock; iterating ob.Bids/ob.Asks
@@ -123,14 +122,14 @@ func GetOrderBookHandler(ex *engine.Exchange) gin.HandlerFunc {
 		rawBids, rawAsks := ob.Snapshot()
 		bids := make([]PriceLevel, 0, len(rawBids))
 		for _, l := range rawBids {
-			bids = append(bids, PriceLevel{Price: float64(l.Price), Quantity: l.Quantity})
+			bids = append(bids, PriceLevel{Price: l.Price, Quantity: l.Quantity})
 		}
 		asks := make([]PriceLevel, 0, len(rawAsks))
 		for _, l := range rawAsks {
-			asks = append(asks, PriceLevel{Price: float64(l.Price), Quantity: l.Quantity})
+			asks = append(asks, PriceLevel{Price: l.Price, Quantity: l.Quantity})
 		}
 
-		spread := 0.0
+		var spread uint64 // cents
 		if len(bids) > 0 && len(asks) > 0 {
 			spread = asks[0].Price - bids[0].Price
 		}
@@ -229,11 +228,13 @@ func GetOrderHistoryHandler(orderService *services.OrderService) gin.HandlerFunc
 
 func PlaceOrderHandler(ex *engine.Exchange, orderService *services.OrderService) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// The price is integer cents; the field name says so, so a client
+		// sending dollars is rejected instead of trading at 1/100 of the price.
 		var order struct {
-			Symbol   string  `json:"symbol"`
-			IsBuy    bool    `json:"isBuy"`
-			Quantity int     `json:"quantity"`
-			Price    float64 `json:"price"`
+			Symbol     string `json:"symbol"`
+			IsBuy      bool   `json:"isBuy"`
+			Quantity   int    `json:"quantity"`
+			PriceCents int64  `json:"price_cents"`
 		}
 
 		if err := c.ShouldBindJSON(&order); err != nil {
@@ -241,14 +242,13 @@ func PlaceOrderHandler(ex *engine.Exchange, orderService *services.OrderService)
 			return
 		}
 
-		if order.Symbol == "" || order.Quantity <= 0 || order.Price <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid order parameters: symbol, quantity and price are required"})
+		if order.Symbol == "" || order.Quantity <= 0 || order.PriceCents <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid order parameters: symbol, quantity and price_cents are required"})
 			return
 		}
-		// The engine matches whole-dollar prices; a fractional price would be
-		// charged in full but matched truncated, losing the cents.
-		if order.Price != math.Trunc(order.Price) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Price must be a whole number of dollars"})
+		// Caps keep quantity x price far from int64 overflow.
+		if order.Quantity > maxOrderQuantity || order.PriceCents > maxPriceCents {
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Quantity is limited to %d shares and price to %s", maxOrderQuantity, services.FormatCents(maxPriceCents))})
 			return
 		}
 
@@ -266,7 +266,7 @@ func PlaceOrderHandler(ex *engine.Exchange, orderService *services.OrderService)
 		if order.IsBuy {
 			// Atomically check balance, deduct, and create order
 			var err error
-			dbOrder, err = orderService.PlaceBuyOrderAtomically(userIDInt, order.Symbol, order.Quantity, order.Price)
+			dbOrder, err = orderService.PlaceBuyOrderAtomically(userIDInt, order.Symbol, order.Quantity, order.PriceCents)
 			if err != nil {
 				c.JSON(orderErrorStatus(err), gin.H{"error": err.Error()})
 				return
@@ -276,7 +276,7 @@ func PlaceOrderHandler(ex *engine.Exchange, orderService *services.OrderService)
 		} else {
 			// Atomically check stock ownership and create order
 			var err error
-			dbOrder, err = orderService.PlaceSellOrderAtomically(userIDInt, order.Symbol, order.Quantity, order.Price)
+			dbOrder, err = orderService.PlaceSellOrderAtomically(userIDInt, order.Symbol, order.Quantity, order.PriceCents)
 			if err != nil {
 				c.JSON(orderErrorStatus(err), gin.H{"error": err.Error()})
 				return
@@ -291,7 +291,7 @@ func PlaceOrderHandler(ex *engine.Exchange, orderService *services.OrderService)
 			Symbol:    order.Symbol,
 			IsBuy:     order.IsBuy,
 			Quantity:  order.Quantity,
-			Price:     uint64(order.Price),
+			Price:     uint64(order.PriceCents),
 			TimeStamp: time.Now(),
 			UserID:    userID,
 			DBOrderID: dbOrderID,
@@ -310,14 +310,14 @@ func PlaceOrderHandler(ex *engine.Exchange, orderService *services.OrderService)
 					return "SELL"
 				}(),
 				"quantity": order.Quantity,
-				"price":    order.Price,
+				"price":    order.PriceCents,
 				"user_id":  userID,
 			},
 		})
 	}
 }
 
-func CancelOrderHandler(ex *engine.Exchange, orderService *services.OrderService, postgresUserService *services.PostgresUserService) gin.HandlerFunc {
+func CancelOrderHandler(ex *engine.Exchange, orderService *services.OrderService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		orderIDParam := c.Param("id")
 		if orderIDParam == "" {
@@ -365,23 +365,15 @@ func CancelOrderHandler(ex *engine.Exchange, orderService *services.OrderService
 			return
 		}
 
-		if err := orderService.CancelOrder(orderIDInt); err != nil {
+		// Mark it cancelled and release a buy order's reserved cash in one
+		// transaction. Fills already matched are settled separately, so only
+		// the quantity still in the book is released.
+		if err := orderService.CancelOrder(orderIDInt, authUserID, liveOrder.Quantity); err != nil {
+			log.Printf("ERROR: Failed to cancel order %d: %v", orderIDInt, err)
+			// Put it back in the book, so the engine matches the database again.
+			ex.RestoreOrder(liveOrder)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to cancel order"})
 			return
-		}
-
-		// BUY orders had funds deducted upfront when placed — refund them.
-		// SELL orders never had balance credited or stock deducted upfront
-		// (that only happens on fill), so there's nothing to refund there.
-		if order.OrderType == "BUY" && liveOrder != nil {
-			// Refund based on the REMAINING quantity in the live order book,
-			// because partial fills have already been settled and refunded!
-			refundAmount := float64(liveOrder.Quantity) * order.Price
-			if err := postgresUserService.UpdateUserBalance(authUserID, refundAmount); err != nil {
-				log.Printf("WARNING: Failed to refund balance for cancelled order %d: %v", orderIDInt, err)
-			} else {
-				log.Printf("INFO: Successfully refunded $%.2f to user %d for cancelled order %d", refundAmount, authUserID, orderIDInt)
-			}
 		}
 
 		log.Printf("INFO: Order %d cancelled by user %d", orderIDInt, authUserID)
@@ -431,7 +423,7 @@ func GetCurrentStockPricesHandler(ex *engine.Exchange) gin.HandlerFunc {
 		symbols := ex.GetTickers()
 
 		// Build current prices map
-		currentPrices := make(map[string]float64)
+		currentPrices := make(map[string]uint64) // cents
 		for _, symbol := range symbols {
 			// Get the current best bid price (what you can sell at)
 			ob := ex.GetOrderBook(symbol)
@@ -439,12 +431,10 @@ func GetCurrentStockPricesHandler(ex *engine.Exchange) gin.HandlerFunc {
 			if ob != nil {
 				bids, _ = ob.Snapshot()
 			}
+			// Best bid (highest buy price) is first in the snapshot. A symbol
+			// with no bids is left out rather than given a made-up price.
 			if len(bids) > 0 {
-				// Best bid (highest buy price) is first in the snapshot
-				currentPrices[symbol] = float64(bids[0].Price)
-			} else {
-				// Fallback to a reasonable default if no orders
-				currentPrices[symbol] = 100.00
+				currentPrices[symbol] = bids[0].Price
 			}
 		}
 
@@ -492,6 +482,12 @@ func GetStockOwnershipHandler(postgresUserService *services.PostgresUserService,
 }
 
 // defaultAllowedOrigins is used when ALLOWED_ORIGIN is not set.
+// Order limits: quantity x price stays far below int64 overflow.
+const (
+	maxOrderQuantity = 1_000_000
+	maxPriceCents    = 100_000_000 // $1,000,000
+)
+
 const defaultAllowedOrigins = "http://localhost:5173,https://nexus-trading-app.vercel.app"
 
 // CORSMiddleware allows browser requests only from the origins listed in
@@ -562,7 +558,7 @@ func StartAPI(ex *engine.Exchange, orderService *services.OrderService, userServ
 	router.GET("/orders/history", JWTAuthMiddleware(), GetOrderHistoryHandler(orderService))
 	router.GET("/profit-loss", JWTAuthMiddleware(), GetProfitLossHandler(userService))
 	router.POST("/order", JWTAuthMiddleware(), PlaceOrderHandler(ex, orderService))
-	router.POST("/orders/:id/cancel", JWTAuthMiddleware(), CancelOrderHandler(ex, orderService, userService))
+	router.POST("/orders/:id/cancel", JWTAuthMiddleware(), CancelOrderHandler(ex, orderService))
 
 	// Authentication routes
 	authGroup := router.Group("/auth")

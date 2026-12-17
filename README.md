@@ -12,6 +12,9 @@ Nexus is a full-stack stock exchange simulator. A Go matching engine fills limit
 - **Limit order book** with strict price-time (FIFO) priority, one book per symbol.
 - **Per-symbol locking**: each book has its own lock, so orders on different symbols are matched in parallel.
 - **Partial fills, cancellation and refunds**: buy orders reserve cash up front; better-priced fills and cancellations refund the difference.
+- **Integer-cent money**: every price and amount is an `int64` number of cents, in Go, in PostgreSQL (`BIGINT`) and in the API. Floating point never touches a balance.
+- **Atomic, idempotent settlement**: each fill (trade record, both orders, both positions, realized P&L and cash) is written in one database transaction, keyed by trade ID so a retry can never apply it twice.
+- **Double-entry ledger**: every cash movement is a journal whose entries sum to zero, enforced by a database trigger. Balances are reconciled against the ledger on startup and hourly.
 - **Self-trade prevention**: an order that would match the same user's resting order is rejected.
 - **Average-cost P&L**: cost basis per user and symbol, with realized profit and loss on every sell.
 - **Market-maker bots** quote around prices from a [Twelve Data](https://twelvedata.com) feed (or fixed fallback prices without an API key).
@@ -59,13 +62,31 @@ React UI ──REST──▶ Gin API ──▶ Exchange.RouteOrder ──▶ Ord
                  PostgreSQL ◀──────────────────── settlement worker
 ```
 
-- **Exchange** (`internal/engine/exchange.go`) routes each order to its symbol's book. Fills are queued, in order, to a single settlement worker that updates balances, holdings, P&L and order status.
+- **Exchange** (`internal/engine/exchange.go`) routes each order to its symbol's book. Fills are queued, in order, to a single settlement worker, which applies each one in a single database transaction (`internal/services/settlement.go`).
 - **OrderBook** keeps sorted `bidPrices` / `askPrices` slices that point to per-price **Limit** levels. Each level holds a doubly linked FIFO queue of orders.
 - **Trade tape** (`internal/engine/trades.go`) records each fill while the book lock is held, so trades are in exact match order. It has its own lock, so reading trades or building candles never blocks matching. Trades are saved by the settlement worker, kept for 7 days, and the last 24 hours are reloaded on startup.
 - **Orders** are stored with their original quantity and a `filled_quantity`, so partial fills survive restarts.
 - **Oracle** (`internal/oracle`) caches Twelve Data prices that the bots quote around.
 
+### Money and the ledger
+
+All money is integer cents. Every movement of cash is a **journal** in `ledger_journals`, with entries in `ledger_entries` that must sum to zero; a deferred constraint trigger rejects any transaction that leaves a journal unbalanced. The accounts are each user's `cash` and `reserved` (held for open buy orders), the market-maker `bot`, and `funding`, where starting balances come from.
+
+| Event | Entries |
+|---|---|
+| Sign-up | funding −$1,000 · user cash +$1,000 |
+| Place a buy (q × limit p) | cash −q·p · reserved +q·p |
+| Buy fills at price x ≤ p | reserved −q·p · cash +q·(p−x) · seller (user cash or bot) +q·x |
+| Sell fills at price x | seller cash +q·x · buyer side as above |
+| Cancel a buy with r unfilled | reserved −r·p · cash +r·p |
+
+`users.balance_cents` is a cached total that only `postJournal` (`internal/services/ledger.go`) changes, in the same transaction as the journal. `LedgerService.Reconcile` checks that every journal balances, that each balance equals the user's ledger cash, and that their reserved cash equals what their open buy orders hold.
+
+Placing an order, cancelling one, settling a fill and signing up are each one transaction. If the server stops with fills matched in memory but not yet settled, none of those fills were saved: the database stays consistent, and the orders come back with their unfilled quantity when the books are rebuilt on restart.
+
 ## API
+
+All prices and money amounts are **integer cents** (`15025` is $150.25). The order request names its price `price_cents`, so a client sending dollars is rejected rather than trading at a hundredth of the price.
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
@@ -79,7 +100,7 @@ React UI ──REST──▶ Gin API ──▶ Exchange.RouteOrder ──▶ Ord
 | POST | `/auth/register`, `/auth/login` | | Create an account / log in, returns a JWT |
 | GET | `/auth/me`, `/auth/profile` | JWT | Current user |
 | GET | `/auth/stock-ownership` | JWT | Shares available to sell |
-| POST | `/order` | JWT | Place a limit order (`symbol`, `isBuy`, `price`, `quantity`) |
+| POST | `/order` | JWT | Place a limit order (`symbol`, `isBuy`, `price_cents`, `quantity`) |
 | POST | `/orders/:id/cancel` | JWT | Cancel an open order |
 | GET | `/orders/active`, `/orders/history` | JWT | Open orders / last 50 orders |
 | GET | `/profit-loss` | JWT | Realized profit, loss and net |
@@ -100,7 +121,7 @@ React UI ──REST──▶ Gin API ──▶ Exchange.RouteOrder ──▶ Ord
 │   ├── engine/               # Matching engine, tests and benchmarks
 │   ├── models/               # Request / response types
 │   ├── oracle/               # Twelve Data price feed
-│   └── services/             # Orders, users, cost basis, transactions
+│   └── services/             # Orders, users, settlement, ledger, leaderboard
 └── nexus-ui/                 # React frontend
     └── src/
         ├── pages/            # Trading, portfolio and leaderboard pages
@@ -155,9 +176,18 @@ React UI ──REST──▶ Gin API ──▶ Exchange.RouteOrder ──▶ Ord
 go test -race ./...
 ```
 
+The settlement and ledger tests need a PostgreSQL database they can write to and are skipped without one:
+
+```bash
+createdb nexus_test
+TEST_DATABASE_URL="postgres://localhost/nexus_test?sslmode=disable" go test ./internal/services/
+```
+
+They cover a full buy / sell / cancel cycle reconciling to the cent, rounding of average cost, idempotent retries, a failed settlement saving nothing, and the database rejecting an unbalanced journal.
+
 ## Deploying
 
-The live demo runs the API on **Render**, the database on **Supabase** and the frontend on **Vercel**. Tables and migrations are applied by the backend on startup, so a deploy needs no manual SQL.
+The live demo runs the API on **Render**, the database on **Supabase** and the frontend on **Vercel**. Tables and migrations are applied by the backend on startup, so a deploy needs no manual SQL. The first start on an older database converts all money columns to integer cents and writes each user an opening ledger balance, in one transaction.
 
 ### Backend (Render web service)
 
@@ -191,9 +221,8 @@ Render sets `PORT` itself. Gin runs in release mode unless `GIN_MODE` is set.
 
 ## Known limitations
 
-- Settling a fill is several PostgreSQL statements rather than one transaction, and fills still queued in memory are lost if the server stops mid-way.
+- Fills matched in memory but not yet settled are dropped if the server stops, or if the database is unreachable for all 5 settlement attempts. The database stays consistent, and the order book is rebuilt from it on restart.
 - Removing an empty price level is O(N) over the sorted price slice.
-- Prices are whole dollars; money is stored as `DECIMAL` but computed as `float64`.
 - The UI polls the API every second; a WebSocket feed would cut latency and load.
 - Candles only include time buckets that have trades, so periods when the free-tier server was asleep are skipped rather than drawn flat.
 - Only limit orders are supported.

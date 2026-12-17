@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"math"
 	"math/rand"
 	"os"
 	"strconv"
@@ -30,8 +31,10 @@ func marketMakerBot(ex *engine.Exchange, symbol string, fallbackPrice uint64, po
 			basePrice = p
 		}
 
-		variation := int64(rand.Intn(5)) - 2 // -2..+2 dollars
-		price := uint64(int64(basePrice) + variation)
+		// Quote within $2 of the oracle price, in whole dollars so the book
+		// stays readable. Prices are in cents.
+		variation := int64(rand.Intn(5)) - 2
+		price := uint64((int64(math.Round(basePrice)) + variation) * 100)
 
 		ex.RouteOrder(&engine.Order{
 			Id:        fmt.Sprintf("bot_maker_%s_%d", symbol, time.Now().UnixNano()),
@@ -79,7 +82,7 @@ func restoreOrderBooks(ex *engine.Exchange, orderService *services.OrderService)
 			Symbol:    dbOrder.Symbol,
 			IsBuy:     dbOrder.OrderType == "BUY",
 			Quantity:  dbOrder.Remaining(),
-			Price:     uint64(dbOrder.Price),
+			Price:     uint64(dbOrder.Price), // cents
 			TimeStamp: createdAt,
 			UserID:    strconv.Itoa(dbOrder.UserID),
 			DBOrderID: dbOrder.ID,
@@ -106,10 +109,34 @@ func loadTradeHistory(ex *engine.Exchange, ts *services.TradeService) {
 	}
 	trades := make([]engine.Trade, len(stored))
 	for i, t := range stored {
-		trades[i] = engine.Trade{ID: t.ID, Symbol: t.Symbol, Price: t.Price, Quantity: t.Quantity, Side: t.TakerSide, User: t.User, Time: t.ExecutedAt}
+		trades[i] = engine.Trade{ID: t.ID, Symbol: t.Symbol, Price: uint64(t.Price), Quantity: t.Quantity, Side: t.TakerSide, User: t.User, Time: t.ExecutedAt}
 	}
 	ex.LoadTrades(trades)
 	log.Printf("Loaded %d trades from the last %s", len(trades), tradeHistoryWindow)
+
+	// Trade IDs are settlement's idempotency key, so they must never repeat,
+	// even after a quiet day with no trades in the window above.
+	lastID, err := ts.LastTradeID()
+	if err != nil {
+		log.Fatalf("Could not read the last trade ID: %v", err)
+	}
+	ex.SetLastTradeID(lastID)
+}
+
+// reconcileLedger checks balances against the ledger and logs any discrepancy.
+func reconcileLedger(ls *services.LedgerService) {
+	problems, err := ls.Reconcile()
+	if err != nil {
+		log.Printf("WARNING: Ledger reconciliation could not run: %v", err)
+		return
+	}
+	if len(problems) == 0 {
+		log.Println("Ledger reconciled: every balance matches the ledger")
+		return
+	}
+	for _, p := range problems {
+		log.Printf("ERROR: Ledger mismatch: %s", p)
+	}
 }
 
 // pruneOldTrades deletes trades past the retention period, now and then hourly.
@@ -143,17 +170,21 @@ func main() {
 
 	userService := services.NewPostgresUserService(db)
 	orderService := services.NewOrderService(db)
-	ex := engine.NewExchange(
-		services.NewPostgresTransactionService(db),
-		orderService,
-		userService,
-		services.NewCostBasisService(db),
-	)
+	ex := engine.NewExchange(services.NewSettlementService(db))
 	tradeService := services.NewTradeService(db)
-	ex.SetTradeService(tradeService)
 	loadTradeHistory(ex, tradeService)
 	go pruneOldTrades(tradeService)
 	restoreOrderBooks(ex, orderService)
+
+	// Check the books at startup and then hourly, each time once every
+	// matched fill has been settled.
+	ledger := services.NewLedgerService(db)
+	reconcileLedger(ledger)
+	go func() {
+		for range time.Tick(time.Hour) {
+			ex.WhenSettled(func() { reconcileLedger(ledger) })
+		}
+	}()
 
 	oracleKey := os.Getenv("TWELVEDATA_API_KEY")
 	po := oracle.NewPriceOracle(oracleKey)

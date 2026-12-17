@@ -26,7 +26,7 @@ function LeaderboardPage() {
             <h1>Leaderboard</h1>
             <p>
               Ranked by total P&amp;L: cash, shares valued at the best bid and cash held for open orders,
-              minus the {formatUSD(data?.starting_balance ?? 1000)} every account starts with.
+              minus the {formatUSD(data?.starting_balance ?? 100000)} every account starts with.
             </p>
           </div>
           {!isAuthenticated && (

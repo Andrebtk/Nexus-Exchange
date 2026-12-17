@@ -20,26 +20,27 @@ type SettlementJob struct {
 	Trade           Trade
 }
 
-// botStartingBalance is the market-maker bot's in-memory cash.
-const botStartingBalance = 10_000_000
+// botStartingBalance is the market-maker bot's in-memory cash, in cents.
+const botStartingBalance = 1_000_000_000
 
 // botUserID identifies orders placed by the in-memory market-maker bot.
 const botUserID = "system_bot"
 
-// botWallet holds the market-maker bot's cash. Bots on different symbols run
-// in parallel and settlement runs on its own goroutine, so access is locked.
+// botWallet holds the market-maker bot's cash in cents. Bots on different
+// symbols run in parallel and settlement runs on its own goroutine, so access
+// is locked.
 type botWallet struct {
 	mu      sync.Mutex
-	balance float64
+	balance int64
 }
 
-func (w *botWallet) canAfford(amount float64) bool {
+func (w *botWallet) canAfford(amount int64) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.balance >= amount
 }
 
-func (w *botWallet) add(amount float64) {
+func (w *botWallet) add(amount int64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.balance += amount
@@ -57,47 +58,59 @@ type Exchange struct {
 
 	bot botWallet
 
-	transactionService  *services.TransactionService
-	orderService        *services.OrderService
-	postgresUserService *services.PostgresUserService
-	costBasisService    *services.CostBasisService
-	tradeService        *services.TradeService
-
+	settlement     *services.SettlementService
 	settlementChan chan SettlementJob
+	whenSettled    chan func()
 }
 
-// NewExchange creates an exchange. Any service may be nil (as in benchmarks),
-// in which case that part of settlement is skipped.
-func NewExchange(
-	transactionService *services.TransactionService,
-	orderService *services.OrderService,
-	postgresUserService *services.PostgresUserService,
-	costBasisService *services.CostBasisService,
-) *Exchange {
+// NewExchange creates an exchange that settles fills with settlement. It may
+// be nil (as in tests and benchmarks), in which case nothing is saved.
+func NewExchange(settlement *services.SettlementService) *Exchange {
 	ex := &Exchange{
-		books:               make(map[string]*OrderBook),
-		tapes:               make(map[string]*tradeTape),
-		bot:                 botWallet{balance: botStartingBalance},
-		transactionService:  transactionService,
-		orderService:        orderService,
-		postgresUserService: postgresUserService,
-		costBasisService:    costBasisService,
-		settlementChan:      make(chan SettlementJob, 10000), // buffer for bursts of fills
+		books:          make(map[string]*OrderBook),
+		tapes:          make(map[string]*tradeTape),
+		bot:            botWallet{balance: botStartingBalance},
+		settlement:     settlement,
+		settlementChan: make(chan SettlementJob, 10000), // buffer for bursts of fills
+		whenSettled:    make(chan func()),
 	}
 
 	go ex.runSettlementWorker()
 	return ex
 }
 
-// SetTradeService makes the exchange save every trade to the database. Call it
-// before any order is routed.
-func (e *Exchange) SetTradeService(ts *services.TradeService) {
-	e.tradeService = ts
+// SetLastTradeID makes new trade IDs continue after id, the highest one
+// already saved. Call it before any order is routed.
+func (e *Exchange) SetLastTradeID(id int64) {
+	if id > e.tradeSeq.Load() {
+		e.tradeSeq.Store(id)
+	}
 }
 
+// WhenSettled runs fn on the settlement worker once every fill queued so far
+// has been settled, and waits for it to finish. Use it for checks that need
+// the database to be in step with the matching engine.
+func (e *Exchange) WhenSettled(fn func()) {
+	done := make(chan struct{})
+	e.whenSettled <- func() {
+		defer close(done)
+		fn()
+	}
+	<-done
+}
+
+// runSettlementWorker settles fills one at a time, in the order they matched.
 func (e *Exchange) runSettlementWorker() {
-	for job := range e.settlementChan {
-		e.processSettlementJob(job)
+	for {
+		select {
+		case job := <-e.settlementChan:
+			e.processSettlementJob(job)
+		case fn := <-e.whenSettled:
+			for len(e.settlementChan) > 0 {
+				e.processSettlementJob(<-e.settlementChan)
+			}
+			fn()
+		}
 	}
 }
 
@@ -122,7 +135,7 @@ func (e *Exchange) getOrCreateBook(symbol string) *OrderBook {
 // RouteOrder matches o in its symbol's book and queues the fills for settlement.
 func (e *Exchange) RouteOrder(o *Order) {
 	if o.UserID == botUserID {
-		if o.IsBuy && !e.bot.canAfford(float64(o.Quantity)*float64(o.Price)) {
+		if o.IsBuy && !e.bot.canAfford(int64(o.Quantity)*int64(o.Price)) {
 			log.Printf("WARNING: Bot order %s rejected: insufficient bot balance", o.Id)
 			return
 		}
@@ -167,79 +180,66 @@ func (e *Exchange) RouteOrder(o *Order) {
 	}
 }
 
+// settleAttempts is how many times a fill is tried against the database
+// before giving up on it.
+const settleAttempts = 5
+
 func (e *Exchange) processSettlementJob(job SettlementJob) {
-	if e.tradeService != nil {
-		t := job.Trade
-		if err := e.tradeService.RecordTrade(t.Symbol, t.Price, t.Quantity, t.Side, t.User, t.Time); err != nil {
-			log.Printf("ERROR: Failed to save %s trade: %v", t.Symbol, err)
-		}
+	buyer, seller := job.MakerOrder, job.TakerOrder
+	if job.TakerOrder.IsBuy {
+		buyer, seller = job.TakerOrder, job.MakerOrder
 	}
-	e.settleSide(job.MakerOrder, job.MatchedQuantity, job.Price)
-	e.settleSide(job.TakerOrder, job.MatchedQuantity, job.Price)
+	amount := int64(job.MatchedQuantity) * int64(job.Price)
+
+	// The bot's cash lives in memory; nothing was reserved when it ordered.
+	if buyer.UserID == botUserID {
+		e.bot.add(-amount)
+	}
+	if seller.UserID == botUserID {
+		e.bot.add(amount)
+	}
+
+	if e.settlement == nil {
+		return
+	}
+	fill := services.Fill{
+		TradeID:    job.Trade.ID,
+		Symbol:     job.Trade.Symbol,
+		Price:      int64(job.Price),
+		Quantity:   job.MatchedQuantity,
+		TakerSide:  job.Trade.Side,
+		ExecutedAt: job.Trade.Time,
+		Buyer:      fillSide(buyer),
+		Seller:     fillSide(seller),
+	}
+
+	// Settlement is idempotent, so retrying after an error is safe even if the
+	// failed attempt did commit.
+	for attempt := 1; ; attempt++ {
+		err := e.settlement.SettleFill(fill)
+		if err == nil {
+			return
+		}
+		if attempt == settleAttempts {
+			// Nothing of this fill was saved. The database stays consistent; the
+			// in-memory book is rebuilt from it on the next restart.
+			log.Printf("ERROR: Giving up on settling trade %d after %d attempts: %v", fill.TradeID, attempt, err)
+			return
+		}
+		log.Printf("WARNING: Settling trade %d failed (attempt %d), retrying: %v", fill.TradeID, attempt, err)
+		time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
+	}
 }
 
-// settleSide settles one side of a fill: qty shares of o traded at price.
-func (e *Exchange) settleSide(o Order, qty int, price uint64) {
-	amount := float64(qty) * float64(price)
-
-	if e.transactionService != nil {
-		if o.IsBuy {
-			e.transactionService.RecordTransaction(o.UserID, o.Id, "trade", -amount)
-		} else {
-			e.transactionService.RecordTransaction(o.UserID, o.Id, "trade", amount)
-		}
-	}
-
+// fillSide describes one order's side of a fill for settlement. The bot has
+// no user or order in the database. RouteOrder has already checked that
+// every other user ID is numeric.
+func fillSide(o Order) services.FillSide {
 	if o.UserID == botUserID {
-		// The bot's cash lives in memory; nothing was reserved when it ordered.
-		if o.IsBuy {
-			e.bot.add(-amount)
-		} else {
-			e.bot.add(amount)
-		}
-		return
+		return services.FillSide{}
 	}
-
-	userID, err := strconv.Atoi(o.UserID)
-	if err != nil {
-		log.Printf("ERROR: Invalid non-numeric user ID %q on order %s", o.UserID, o.Id)
-		return
-	}
-
-	if e.postgresUserService != nil && e.costBasisService != nil {
-		if o.IsBuy {
-			// The full limit price was reserved when the order was placed;
-			// refund the difference when it fills at a better price.
-			if refund := float64(qty)*float64(o.Price) - amount; refund > 0 {
-				if err := e.postgresUserService.UpdateUserBalance(userID, refund); err != nil {
-					log.Printf("ERROR: Failed to refund user %d: %v", userID, err)
-				}
-			}
-			if err := e.costBasisService.RecordBuy(userID, o.Symbol, qty, float64(price)); err != nil {
-				log.Printf("ERROR: Failed to add %d %s to user %d: %v", qty, o.Symbol, userID, err)
-			}
-		} else {
-			// Remove the shares before releasing the sell order's reservation
-			// (RecordFill below), so available shares are never overstated.
-			realized, err := e.costBasisService.RecordSell(userID, o.Symbol, qty, float64(price))
-			if err != nil {
-				log.Printf("ERROR: Failed to remove %d %s from user %d: %v", qty, o.Symbol, userID, err)
-			} else if realized != 0 {
-				if err := e.postgresUserService.AddRealizedPL(userID, realized); err != nil {
-					log.Printf("ERROR: Failed to update realized P&L for user %d: %v", userID, err)
-				}
-			}
-			if err := e.postgresUserService.UpdateUserBalance(userID, amount); err != nil {
-				log.Printf("ERROR: Failed to credit user %d for sale: %v", userID, err)
-			}
-		}
-	}
-
-	if e.orderService != nil && o.DBOrderID > 0 {
-		if err := e.orderService.RecordFill(o.DBOrderID, qty); err != nil {
-			log.Printf("ERROR: Failed to record fill on order %d: %v", o.DBOrderID, err)
-		}
-	}
+	userID, _ := strconv.Atoi(o.UserID)
+	return services.FillSide{UserID: userID, OrderID: o.DBOrderID, LimitPrice: int64(o.Price)}
 }
 
 // RestoreOrder puts a previously active order back into its book without

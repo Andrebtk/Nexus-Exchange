@@ -7,7 +7,7 @@ type Order struct {
 	Symbol    string
 	IsBuy     bool
 	Quantity  int
-	Price     uint64
+	Price     uint64 // limit price in cents
 	TimeStamp time.Time
 	UserID    string
 	DBOrderID int // Database order ID for PostgreSQL users

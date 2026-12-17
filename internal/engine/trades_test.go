@@ -6,7 +6,7 @@ import (
 )
 
 func TestRouteOrderRecordsTrades(t *testing.T) {
-	ex := NewExchange(nil, nil, nil, nil)
+	ex := NewExchange(nil)
 	ex.RouteOrder(&Order{Id: "s1", UserID: "1", Symbol: "AAPL", IsBuy: false, Quantity: 5, Price: 101})
 	ex.RouteOrder(&Order{Id: "s2", UserID: "1", Symbol: "AAPL", IsBuy: false, Quantity: 5, Price: 102})
 	// Buys 5 @ 101 and 2 @ 102: two trades, aggressor side "buy".
@@ -84,7 +84,7 @@ func TestTapeDropsOldestWhenFull(t *testing.T) {
 }
 
 func TestLoadTrades(t *testing.T) {
-	ex := NewExchange(nil, nil, nil, nil)
+	ex := NewExchange(nil)
 	now := time.Now()
 	ex.LoadTrades([]Trade{
 		{ID: 40, Symbol: "TSLA", Price: 200, Quantity: 1, Side: "buy", Time: now.Add(-2 * time.Minute)},
@@ -100,7 +100,7 @@ func TestLoadTrades(t *testing.T) {
 }
 
 func TestUsersOnlyTrades(t *testing.T) {
-	ex := NewExchange(nil, nil, nil, nil)
+	ex := NewExchange(nil)
 	// Bot against bot.
 	ex.RouteOrder(&Order{Id: "1", UserID: botUserID, Symbol: "NVDA", IsBuy: false, Quantity: 1, Price: 120})
 	ex.RouteOrder(&Order{Id: "2", UserID: botUserID, Symbol: "NVDA", IsBuy: true, Quantity: 1, Price: 120})
