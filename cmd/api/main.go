@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"log"
 	"math/rand"
 	"os"
 	"strconv"
-	"strings"
 	"time"
 
 	"Nexus/internal/api"
@@ -116,72 +114,26 @@ func MarketMakerBot(ex *engine.Exchange, symbol string, fallbackPrice uint64, po
 	}
 }
 
-// loadEnvFile manually loads environment variables from a .env file
-func loadEnvFile(filePath string) error {
-	log.Printf("Attempting to load .env file from: %s", filePath)
-	file, err := os.Open(filePath)
-	if err != nil {
-		log.Printf("Failed to open .env file: %v", err)
-		return err
-	}
-	defer file.Close()
-
-	var loadedCount int
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := scanner.Text()
-		// Skip comments and empty lines
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		// Parse key=value pairs
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) == 2 {
-			key := strings.TrimSpace(parts[0])
-			value := strings.TrimSpace(parts[1])
-			// Remove quotes if present
-			value = strings.Trim(value, `"'`)
-			os.Setenv(key, value)
-			loadedCount++
-			log.Printf("Loaded env var: %s=%s", key, value)
-		}
-	}
-
-	log.Printf("Loaded %d environment variables from %s", loadedCount, filePath)
-	return scanner.Err()
-}
-
 func main() {
-	// Load environment variables from .env file
-	// Try multiple locations to ensure it works from any working directory
-	envFiles := []string{".env", "../.env", "../../.env"}
-	var loadedFrom string
-
-	// First try with godotenv
-	for _, file := range envFiles {
-		err := godotenv.Load(file)
-		if err == nil {
+	// Load environment variables from a .env file if present (try a few locations
+	// so it works from any working directory). Real env vars take precedence.
+	loadedFrom := ""
+	for _, file := range []string{".env", "../.env", "../../.env"} {
+		if err := godotenv.Load(file); err == nil {
 			loadedFrom = file
 			break
 		}
 	}
-
-	// If godotenv failed, try manual loading
-	if loadedFrom == "" {
-		for _, file := range envFiles {
-			err := loadEnvFile(file)
-			if err == nil {
-				loadedFrom = file
-				break
-			}
-		}
+	if loadedFrom != "" {
+		log.Printf("Loaded .env file from: %s", loadedFrom)
+	} else {
+		log.Println("No .env file found, using process environment variables")
 	}
 
-	if loadedFrom != "" {
-		log.Printf("Successfully loaded .env file from: %s", loadedFrom)
-	} else {
-		log.Println("Warning: No .env file found, using environment variables")
+	// Fail fast on a missing JWT secret: a default would let anyone forge tokens.
+	jwtSecret := os.Getenv("JWT_SECRET")
+	if jwtSecret == "" {
+		log.Fatal("JWT_SECRET environment variable is required (see .env.example)")
 	}
 
 	fmt.Println("Starting Nexus matching engine...")
@@ -255,14 +207,14 @@ func main() {
 
 	fmt.Println("Starting Price Oracle...")
 	oracleKey := os.Getenv("TWELVEDATA_API_KEY")
-	if oracleKey == "" {
-		// Fallback for local development if not set in environment
-		oracleKey = "081f90e89a2447a48c79296b458cfd98"
-	}
 	po := oracle.NewPriceOracle(oracleKey)
 	symbols := []string{"AAPL", "MSFT", "NVDA", "TSLA"}
 
-	go po.RunPriceUpdater(symbols)
+	if oracleKey == "" {
+		log.Println("WARNING: TWELVEDATA_API_KEY is not set; live prices disabled, bots will use fallback prices")
+	} else {
+		go po.RunPriceUpdater(symbols)
+	}
 
 	fmt.Println("Waking up Market Makers (bots)...")
 	go MarketMakerBot(ex, "AAPL", 150, po)
@@ -270,12 +222,6 @@ func main() {
 	go MarketMakerBot(ex, "NVDA", 120, po)
 	go MarketMakerBot(ex, "TSLA", 200, po)
 
-	// Set JWT secret after environment variables are loaded
-	secret := os.Getenv("JWT_SECRET")
-	if secret == "" {
-		log.Println("WARNING: JWT_SECRET environment variable is not set. Using default secret for local development.")
-		secret = "local_development_secret_key_change_me_in_production"
-	}
-	api.SetJWTSecret(secret)
+	api.SetJWTSecret(jwtSecret)
 	api.StartAPI(ex, profitLossService, postgresUserService)
 }

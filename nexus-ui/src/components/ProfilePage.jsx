@@ -18,7 +18,7 @@ const theme = {
 };
 
 function ProfilePage() {
-  const { user, setUser } = useAuth();
+  const { user, setUser, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const [activeOrders, setActiveOrders] = useState([]);
   const [orderHistory, setOrderHistory] = useState([]);
@@ -29,6 +29,9 @@ function ProfilePage() {
   const [cancellingId, setCancellingId] = useState(null);
 
   useEffect(() => {
+    // Wait for the session check to finish before deciding the user is logged out,
+    // otherwise reloading /profile always bounces back to the home page.
+    if (authLoading) return;
     if (!user || !user.id) {
       navigate('/');
       return;
@@ -43,7 +46,7 @@ function ProfilePage() {
         const token = localStorage.getItem('token');
 
         // Fetch active orders
-        const activeResponse = await fetch(`${API_URL}/orders/active?user_id=${user.id}`, {
+        const activeResponse = await fetch(`${API_URL}/orders/active`, {
           headers: {
             'Authorization': `Bearer ${token}`
           }
@@ -54,7 +57,7 @@ function ProfilePage() {
         }
 
         // Fetch order history
-        const historyResponse = await fetch(`${API_URL}/orders/history?user_id=${user.id}`, {
+        const historyResponse = await fetch(`${API_URL}/orders/history`, {
           headers: {
             'Authorization': `Bearer ${token}`
           }
@@ -91,7 +94,7 @@ function ProfilePage() {
     };
 
     fetchOrders();
-  }, [user, navigate]);
+  }, [user, authLoading, navigate]);
 
   const formatDate = (dateString) => {
     const date = new Date(dateString);

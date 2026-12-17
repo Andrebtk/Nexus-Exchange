@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -292,5 +293,46 @@ func TestCancelOrder(t *testing.T) {
 	// Cancelling again should return nil
 	if secondCancel := ob.CancelOrder(42); secondCancel != nil {
 		t.Errorf("Expected second cancellation to return nil")
+	}
+}
+// TestSnapshotConcurrentWithMatching guards against the API reading the book
+// maps while the engine mutates them (run with -race).
+func TestSnapshotConcurrentWithMatching(t *testing.T) {
+	ob := NewOrderBook()
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		for i := 0; i < 2000; i++ {
+			ob.ProcessOrder(&Order{
+				Id:       fmt.Sprintf("o%d", i),
+				IsBuy:    i%2 == 0,
+				Quantity: 1 + i%5,
+				Price:    uint64(95 + i%10),
+			})
+		}
+	}()
+
+	for {
+		select {
+		case <-done:
+			bids, asks := ob.Snapshot()
+			for i := 1; i < len(bids); i++ {
+				if bids[i].Price >= bids[i-1].Price {
+					t.Fatalf("bids not sorted descending: %v", bids)
+				}
+			}
+			for i := 1; i < len(asks); i++ {
+				if asks[i].Price <= asks[i-1].Price {
+					t.Fatalf("asks not sorted ascending: %v", asks)
+				}
+			}
+			if len(bids) > 0 && len(asks) > 0 && bids[0].Price >= asks[0].Price {
+				t.Fatalf("crossed book: best bid %d >= best ask %d", bids[0].Price, asks[0].Price)
+			}
+			return
+		default:
+			ob.Snapshot()
+		}
 	}
 }

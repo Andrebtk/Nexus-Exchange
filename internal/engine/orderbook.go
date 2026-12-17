@@ -275,3 +275,31 @@ func (ob *OrderBook) CancelOrder(dbOrderID int) *Order {
 
 	return order
 }
+
+// PriceLevel is an aggregated view of one price level in the book.
+type PriceLevel struct {
+	Price    uint64
+	Quantity int
+}
+
+// Snapshot returns the aggregated bid and ask levels, best price first,
+// taken under the book's read lock so it is safe to call while the engine
+// is matching orders concurrently.
+func (ob *OrderBook) Snapshot() (bids, asks []PriceLevel) {
+	ob.mu.RLock()
+	defer ob.mu.RUnlock()
+
+	bids = make([]PriceLevel, 0, len(ob.bidPrices))
+	for _, p := range ob.bidPrices {
+		if l, ok := ob.Bids[p]; ok {
+			bids = append(bids, PriceLevel{Price: p, Quantity: l.TotalVolume})
+		}
+	}
+	asks = make([]PriceLevel, 0, len(ob.askPrices))
+	for _, p := range ob.askPrices {
+		if l, ok := ob.Asks[p]; ok {
+			asks = append(asks, PriceLevel{Price: p, Quantity: l.TotalVolume})
+		}
+	}
+	return bids, asks
+}

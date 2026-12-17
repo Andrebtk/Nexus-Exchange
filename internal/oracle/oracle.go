@@ -19,14 +19,20 @@ type PriceOracle struct {
 }
 
 
+// NewPriceOracle creates an oracle. With an empty or invalid API key it has no
+// client: GetPrice reports no prices and callers fall back to their defaults.
 func NewPriceOracle(apiKey string) *PriceOracle {
-	cfg, _ := twelvedata.NewConfig(apiKey)
-	client := twelvedata.NewAPIClient(cfg)
-
-	return &PriceOracle{
-		prices:   make(map[string]float64),
-		tdClient: client,
+	po := &PriceOracle{prices: make(map[string]float64)}
+	if apiKey == "" {
+		return po
 	}
+	cfg, err := twelvedata.NewConfig(apiKey)
+	if err != nil || cfg == nil {
+		fmt.Printf("[ORACLE ERROR] Invalid Twelve Data config: %v\n", err)
+		return po
+	}
+	po.tdClient = twelvedata.NewAPIClient(cfg)
+	return po
 }
 
 
@@ -46,6 +52,9 @@ func (po *PriceOracle) SetPrice(symbol string, price float64) {
 
 
 func (po *PriceOracle) fetchRealPrice(symbol string) (float64, error) {
+	if po.tdClient == nil {
+		return 0, fmt.Errorf("price oracle has no API client configured")
+	}
 	resp, _, err := po.tdClient.MarketDataAPI.GetPrice(context.Background()).
 		Symbol(symbol).
 		Execute()

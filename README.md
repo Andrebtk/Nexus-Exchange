@@ -83,7 +83,7 @@ The architecture revolves around a single entry point `Exchange.RouteOrder` whic
 3. **Environment Configuration:**
    ```bash
    cp .env.example .env
-   # Add your PostgreSQL credentials and Twelve Data API key
+   # Set JWT_SECRET (required), DATABASE_URL, and optionally TWELVEDATA_API_KEY
    ```
 
 4. **Run Backend:**
@@ -102,7 +102,6 @@ The architecture revolves around a single entry point `Exchange.RouteOrder` whic
 - Optimization needed for O(N) slice-based price-level removal in `orderbook.go`.
 - Synchronous Postgres writes inside the hot path (`RouteOrder`) need decoupling.
 - Float64/uint64 mixing for currency requires normalization for precision safety.
-- Hardcoded Twelve Data API key in `cmd/api/main.go` needs to be moved to environment variables.
 - Hardcoded fallback user balance in `exchange.go` currently bypasses real validation.
 
 ## 📄 License

@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"sort"
 	"strconv"
 	"time"
 
@@ -56,125 +55,78 @@ func GetOrderBookHandler(ex *engine.Exchange) gin.HandlerFunc {
 			Quantity int     `json:"quantity"`
 		}
 
-		// FIX 1 : Initialisation stricte pour éviter que l'API renvoie "null" en JSON
-		bids := []PriceLevel{}
-		asks := []PriceLevel{}
-
-		for price, limit := range ob.Bids {
-			bids = append(bids, PriceLevel{
-				Price:    float64(price),
-				Quantity: int(limit.TotalVolume),
-			})
+		// Snapshot reads the book under its lock; iterating ob.Bids/ob.Asks
+		// directly here would race with the matching engine and crash the server.
+		rawBids, rawAsks := ob.Snapshot()
+		bids := make([]PriceLevel, 0, len(rawBids))
+		for _, l := range rawBids {
+			bids = append(bids, PriceLevel{Price: float64(l.Price), Quantity: l.Quantity})
 		}
-		sort.Slice(bids, func(i, j int) bool { return bids[i].Price > bids[j].Price })
-
-		for price, limit := range ob.Asks {
-			asks = append(asks, PriceLevel{
-				Price:    float64(price),
-				Quantity: int(limit.TotalVolume),
-			})
+		asks := make([]PriceLevel, 0, len(rawAsks))
+		for _, l := range rawAsks {
+			asks = append(asks, PriceLevel{Price: float64(l.Price), Quantity: l.Quantity})
 		}
-		sort.Slice(asks, func(i, j int) bool { return asks[i].Price < asks[j].Price })
 
-		// FIX 2 : Renvoyer la réponse finale au client (ça manquait !)
+		spread := 0.0
+		if len(bids) > 0 && len(asks) > 0 {
+			spread = asks[0].Price - bids[0].Price
+		}
+
 		c.JSON(http.StatusOK, gin.H{
 			"bids":   bids,
 			"asks":   asks,
-			"spread": 0, // Tu pourras rajouter la vraie logique du spread ici plus tard
+			"spread": spread,
 		})
 	}
 }
 
-func GetProfitLossHandler(pls *services.ProfitLossService, postgresUserService *services.PostgresUserService) gin.HandlerFunc {
+// authUserID returns the user ID set by JWTAuthMiddleware.
+func authUserID(c *gin.Context) (int, bool) {
+	v, exists := c.Get("userID")
+	if !exists {
+		return 0, false
+	}
+	id, ok := v.(int)
+	return id, ok && id > 0
+}
+
+// GetProfitLossHandler returns realized P&L for the authenticated user.
+func GetProfitLossHandler(postgresUserService *services.PostgresUserService) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		userID := c.Query("user_id")
-		if userID == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Missing user_id parameter"})
+		userID, ok := authUserID(c)
+		if !ok {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 			return
 		}
 
-		// Check if this is a PostgreSQL user ID (numeric) or in-memory user ID (string)
-		var profit, loss float64
-		var err error
-
-		if userID != "system_bot" {
-			userIDInt, err := strconv.Atoi(userID)
-			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid user ID"})
-				return
-			}
-			user, dbErr := postgresUserService.GetUserByID(userIDInt)
-			if dbErr == nil {
-				profit = user.Profit
-				loss = user.Loss
-			} else {
-				err = dbErr
-			}
-		} else {
-			// Get profit/loss from in-memory system (for system_bot)
-			profit, loss, err = pls.GetUserProfitLoss(userID)
-		}
-
+		user, err := postgresUserService.GetUserByID(userID)
 		if err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+			c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
 			return
 		}
 
 		c.JSON(http.StatusOK, gin.H{
 			"user_id": userID,
-			"profit":  profit,
-			"loss":    loss,
-			"net":     profit + loss,
-		})
-	}
-}
-
-func CalculateProfitLossHandler(pls *services.ProfitLossService) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		userID := c.Query("user_id")
-		if userID == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Missing user_id parameter"})
-			return
-		}
-
-		profit, loss, err := pls.CalculateProfitLoss(userID)
-		if err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-			return
-		}
-
-		c.JSON(http.StatusOK, gin.H{
-			"user_id": userID,
-			"profit":  profit,
-			"loss":    loss,
-			"net":     profit + loss,
-			"message": "Profit and loss calculated successfully",
+			"profit":  user.Profit,
+			"loss":    user.Loss,
+			"net":     user.Profit + user.Loss,
 		})
 	}
 }
 
 func GetActiveOrdersHandler(orderService *services.OrderService) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		userID := c.Query("user_id")
-		if userID == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Missing user_id parameter"})
+		userID, ok := authUserID(c)
+		if !ok {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 			return
 		}
 
-		// Convert userID to integer
-		userIDInt, err := strconv.Atoi(userID)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid user_id"})
-			return
-		}
-
-		orders, err := orderService.GetActiveOrders(userIDInt)
+		orders, err := orderService.GetActiveOrders(userID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch active orders"})
 			return
 		}
-
-		log.Printf("INFO: Fetched %d active orders for user %d", len(orders), userIDInt)
 
 		c.JSON(http.StatusOK, gin.H{
 			"user_id":       userID,
@@ -185,26 +137,17 @@ func GetActiveOrdersHandler(orderService *services.OrderService) gin.HandlerFunc
 
 func GetOrderHistoryHandler(orderService *services.OrderService) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		userID := c.Query("user_id")
-		if userID == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Missing user_id parameter"})
+		userID, ok := authUserID(c)
+		if !ok {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 			return
 		}
 
-		// Convert userID to integer
-		userIDInt, err := strconv.Atoi(userID)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid user_id"})
-			return
-		}
-
-		orders, err := orderService.GetOrderHistory(userIDInt)
+		orders, err := orderService.GetOrderHistory(userID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch order history"})
 			return
 		}
-
-		log.Printf("INFO: Fetched %d historical orders for user %d", len(orders), userIDInt)
 
 		c.JSON(http.StatusOK, gin.H{
 			"user_id":       userID,
@@ -216,60 +159,32 @@ func GetOrderHistoryHandler(orderService *services.OrderService) gin.HandlerFunc
 func PlaceOrderHandler(ex *engine.Exchange, postgresUserService *services.PostgresUserService, orderService *services.OrderService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var order struct {
-			Symbol   string      `json:"symbol"`
-			IsBuy    bool        `json:"isBuy"`
-			Quantity int         `json:"quantity"`
-			Price    float64     `json:"price"`
-			UserID   interface{} `json:"user_id"` // Optional: if provided, use this user (can be string or number)
+			Symbol   string  `json:"symbol"`
+			IsBuy    bool    `json:"isBuy"`
+			Quantity int     `json:"quantity"`
+			Price    float64 `json:"price"`
 		}
 
 		if err := c.ShouldBindJSON(&order); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid order data: %v", err.Error())})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid order data"})
 			return
 		}
-
-		log.Printf("DEBUG: Received order request: symbol=%s, isBuy=%t, quantity=%d, price=%f, userID=%v",
-			order.Symbol, order.IsBuy, order.Quantity, order.Price, order.UserID)
 
 		if order.Symbol == "" || order.Quantity <= 0 || order.Price <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("Invalid order parameters: symbol=%s, quantity=%d, price=%f", order.Symbol, order.Quantity, order.Price)})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid order parameters: symbol, quantity and price are required"})
 			return
 		}
 
-		// Determine the user ID to use
-		var userID string
-		if order.UserID != nil {
-			// Convert interface{} to string
-			switch v := order.UserID.(type) {
-			case string:
-				userID = v
-			case float64: // JSON numbers are parsed as float64
-				userID = strconv.Itoa(int(v))
-			default:
-				userID = fmt.Sprintf("%v", v)
-			}
-		}
-
-		if userID == "" {
-			// Try to get user ID from JWT token if available
-			userIDInterface, exists := c.Get("userID")
-			if exists {
-				userID = strconv.Itoa(userIDInterface.(int))
-			} else {
-				c.JSON(http.StatusUnauthorized, gin.H{"error": "User ID is required"})
-				return
-			}
-		}
-
-		userIDInt, err := strconv.Atoi(userID)
-		if err != nil || userIDInt <= 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid numeric user ID"})
+		// The acting user always comes from the verified JWT, never from the request body.
+		userIDInt, ok := authUserID(c)
+		if !ok {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
 			return
 		}
+		userID := strconv.Itoa(userIDInt)
 
 		var dbOrder *services.Order
 		var dbOrderID int
-		var orderCreationFailed = false
 
 		if order.IsBuy {
 			// Atomically check balance, deduct, and create order
@@ -293,19 +208,9 @@ func PlaceOrderHandler(ex *engine.Exchange, postgresUserService *services.Postgr
 			log.Printf("INFO: Created order %d in database for user %d", dbOrderID, userIDInt)
 		}
 
-		// The code below handles order routing to the engine after atomic creation
-
-		// If order creation failed, don't proceed with the order
-		if orderCreationFailed {
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"error": "Failed to create order in database. Please try again.",
-			})
-			return
-		}
-
 		// Create and add order to the exchange
 		engineOrder := &engine.Order{
-			Id:        "order_" + time.Now().Format("20060102150405"),
+			Id:        fmt.Sprintf("order_%d", dbOrderID), // unique: DB primary key
 			Symbol:    order.Symbol,
 			IsBuy:     order.IsBuy,
 			Quantity:  order.Quantity,
@@ -333,33 +238,6 @@ func PlaceOrderHandler(ex *engine.Exchange, postgresUserService *services.Postgr
 				"price":    order.Price,
 				"user_id":  userID,
 			},
-		})
-	}
-}
-
-func CompleteOrderHandler(orderService *services.OrderService) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		orderID := c.Param("id")
-		if orderID == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Missing order ID parameter"})
-			return
-		}
-
-		// Convert orderID to integer
-		orderIDInt, err := strconv.Atoi(orderID)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid order ID"})
-			return
-		}
-
-		err = orderService.CompleteOrder(orderIDInt)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to complete order"})
-			return
-		}
-
-		c.JSON(http.StatusOK, gin.H{
-			"message": "Order marked as completed successfully",
 		})
 	}
 }
@@ -482,12 +360,13 @@ func GetCurrentStockPricesHandler(ex *engine.Exchange) gin.HandlerFunc {
 		for _, symbol := range symbols {
 			// Get the current best bid price (what you can sell at)
 			ob := ex.GetOrderBook(symbol)
-			if ob != nil && len(ob.Bids) > 0 {
-				// Use the best bid price (highest buy order)
-				for price := range ob.Bids {
-					currentPrices[symbol] = float64(price)
-					break
-				}
+			var bids []engine.PriceLevel
+			if ob != nil {
+				bids, _ = ob.Snapshot()
+			}
+			if len(bids) > 0 {
+				// Best bid (highest buy price) is first in the snapshot
+				currentPrices[symbol] = float64(bids[0].Price)
 			} else {
 				// Fallback to a reasonable default if no orders
 				currentPrices[symbol] = 100.00
@@ -578,16 +457,14 @@ func StartAPI(ex *engine.Exchange, pls *services.ProfitLossService, postgresUser
 	router.GET("/testing", TestingHttp)
 	router.GET("/tickers", GetExchangeTickets(ex))
 	router.GET("/book", GetOrderBookHandler(ex))
-	router.GET("/profit-loss", GetProfitLossHandler(pls, postgresUserService))
-	router.GET("/calculate-profit-loss", CalculateProfitLossHandler(pls))
 	router.GET("/current-prices", GetCurrentStockPricesHandler(ex))
 
 	// Order management routes (all require authentication)
 	orderService := services.NewOrderService(database.DB)
 	router.GET("/orders/active", JWTAuthMiddleware(), GetActiveOrdersHandler(orderService))
 	router.GET("/orders/history", JWTAuthMiddleware(), GetOrderHistoryHandler(orderService))
+	router.GET("/profit-loss", JWTAuthMiddleware(), GetProfitLossHandler(postgresUserService))
 	router.POST("/order", JWTAuthMiddleware(), PlaceOrderHandler(ex, postgresUserService, orderService))
-	router.POST("/orders/:id/complete", JWTAuthMiddleware(), CompleteOrderHandler(orderService))
 	router.POST("/orders/:id/cancel", JWTAuthMiddleware(), CancelOrderHandler(ex, orderService, postgresUserService))
 
 	// Authentication routes

@@ -62,15 +62,21 @@ function AppContent() {
   const priceHistory = histories[activeSymbol] || [];
 
   // Fetch profit and loss data for the authenticated user
+  const userId = user?.id;
   useEffect(() => {
+    if (!userId) {
+      setProfitLoss({ profit: 0, loss: 0, net: 0, loading: false, error: null });
+      return;
+    }
+
     const fetchProfitLoss = async () => {
+      const token = localStorage.getItem('token');
+      if (!token) return;
+
       try {
-        setProfitLoss(prev => ({ ...prev, loading: true, error: null }));
-
-        // Use system_bot if no user is logged in, otherwise use user ID
-        const userId = user ? user.id : "system_bot";
-
-        const res = await fetch(`${API_URL}/profit-loss?user_id=${userId}`);
+        const res = await fetch(`${API_URL}/profit-loss`, {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
         if (res.ok) {
           const data = await res.json();
           setProfitLoss({
@@ -89,10 +95,11 @@ function AppContent() {
       }
     };
 
+    setProfitLoss(prev => ({ ...prev, loading: true, error: null }));
     fetchProfitLoss();
     const interval = setInterval(fetchProfitLoss, 5000); // Refresh every 5 seconds
     return () => clearInterval(interval);
-  }, [user]);
+  }, [userId]);
 
   // Fetch data every second
   useEffect(() => {
@@ -187,8 +194,7 @@ function AppContent() {
       symbol: activeSymbol,
       isBuy: isBuy,
       quantity: parseInt(quantity),
-      price: roundedPrice,
-      user_id: user.id // Always include user_id for authenticated users
+      price: roundedPrice
     };
 
     try {
@@ -375,7 +381,8 @@ function AppContent() {
           )}
         </div>
 
-        {/* PROFIT & LOSS DASHBOARD */}
+        {/* PROFIT & LOSS DASHBOARD (per-user, so only shown when logged in) */}
+        {user && (
         <div style={{ width: '100%', marginBottom: '20px', display: 'flex', gap: '20px', flexWrap: 'wrap' }}>
           {/* Profit Card */}
           <div style={{ flex: '1 1 300px', border: `1px solid ${theme.buy}`, padding: '20px', borderRadius: '8px', backgroundColor: theme.panel }}>
@@ -411,6 +418,7 @@ function AppContent() {
             </div>
           </div>
         </div>
+        )}
 
         {/* BOTTOM PANELS: Order Book and Form */}
         <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap' }}>
