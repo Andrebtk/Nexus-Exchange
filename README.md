@@ -1,5 +1,7 @@
 # Nexus — a limit order book matching engine in Go
 
+[![CI](https://github.com/Andrebtk/Nexus---a-high-performance-matching-engine-in-GO/actions/workflows/ci.yml/badge.svg)](https://github.com/Andrebtk/Nexus---a-high-performance-matching-engine-in-GO/actions/workflows/ci.yml)
+
 Nexus is a full-stack stock exchange simulator. A Go matching engine fills limit orders by price-time priority, PostgreSQL keeps accounts and orders, market-maker bots provide liquidity around live prices, and a React trading terminal lets you trade with $1,000 of simulated cash.
 
 **Live demo:** https://nexus-trading-app.vercel.app
@@ -13,7 +15,7 @@ Nexus is a full-stack stock exchange simulator. A Go matching engine fills limit
 - **Per-symbol locking**: each book has its own lock, so orders on different symbols are matched in parallel.
 - **Partial fills, cancellation and refunds**: buy orders reserve cash up front; better-priced fills and cancellations refund the difference.
 - **Integer-cent money**: every price and amount is an `int64` number of cents, in Go, in PostgreSQL (`BIGINT`) and in the API. Floating point never touches a balance.
-- **Atomic, idempotent settlement**: each fill (trade record, both orders, both positions, realized P&L and cash) is written in one database transaction, keyed by trade ID so a retry can never apply it twice.
+- **Atomic, idempotent settlement**: each fill (trade record, both orders, both positions, realized P&L and cash) is written in one database transaction. Each fill carries a key unique to the server process that matched it, so a retry can never apply it twice, and two copies of the server running side by side during a deploy never mistake each other's fills for repeats.
 - **Double-entry ledger**: every cash movement is a journal whose entries sum to zero, enforced by a database trigger. Balances are reconciled against the ledger on startup and hourly.
 - **Self-trade prevention**: an order that would match the same user's resting order is rejected.
 - **Average-cost P&L**: cost basis per user and symbol, with realized profit and loss on every sell.
@@ -184,7 +186,9 @@ createdb nexus_test
 TEST_DATABASE_URL="postgres://localhost/nexus_test?sslmode=disable" go test ./internal/services/
 ```
 
-They cover a full buy / sell / cancel cycle reconciling to the cent, rounding of average cost, idempotent retries, a failed settlement saving nothing, and the database rejecting an unbalanced journal.
+They cover a full buy / sell / cancel cycle reconciling to the cent, rounding of average cost, idempotent retries, two servers settling at once, a failed settlement saving nothing, and the database rejecting an unbalanced journal.
+
+[GitHub Actions](.github/workflows/ci.yml) runs all of this on every push, against a PostgreSQL service container, plus `gofmt`, `go vet`, and the frontend's lint and production build.
 
 ## Deploying
 

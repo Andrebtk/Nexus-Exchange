@@ -2,6 +2,7 @@ package services
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -17,7 +18,11 @@ type FillSide struct {
 
 // Fill is one match between a buyer and a seller, at the resting order's price.
 type Fill struct {
-	TradeID    int64
+	// Key identifies the fill for idempotency: unique to the server process
+	// that matched it (see engine.NewExchange), so two copies of the server
+	// running side by side during a deploy can never produce the same key,
+	// while a retry of the same fill reuses it.
+	Key        string
 	Symbol     string
 	Price      int64 // cents per share
 	Quantity   int
@@ -41,7 +46,7 @@ func NewSettlementService(db *sql.DB) *SettlementService {
 // one ledger journal for the cash. Either all of it is saved or none of it
 // is, so a crash can never leave a fill half-applied.
 //
-// It is idempotent: a fill whose trade ID is already recorded is skipped, so
+// It is idempotent: a fill whose key is already recorded is skipped, so
 // retrying after an uncertain commit cannot apply it twice.
 func (s *SettlementService) SettleFill(f Fill) error {
 	tx, err := s.db.Begin()
@@ -50,17 +55,20 @@ func (s *SettlementService) SettleFill(f Fill) error {
 	}
 	defer tx.Rollback()
 
-	res, err := tx.Exec(`
-		INSERT INTO trades (id, symbol, price_cents, quantity, taker_side, involves_user, executed_at)
+	// The database numbers the trade; the fill key detects a repeat.
+	var tradeID int64
+	err = tx.QueryRow(`
+		INSERT INTO trades (fill_key, symbol, price_cents, quantity, taker_side, involves_user, executed_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		ON CONFLICT (id) DO NOTHING`,
-		f.TradeID, f.Symbol, f.Price, f.Quantity, f.TakerSide, f.Buyer.UserID != 0 || f.Seller.UserID != 0, f.ExecutedAt)
+		ON CONFLICT (fill_key) DO NOTHING
+		RETURNING id`,
+		f.Key, f.Symbol, f.Price, f.Quantity, f.TakerSide, f.Buyer.UserID != 0 || f.Seller.UserID != 0, f.ExecutedAt).Scan(&tradeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		log.Printf("WARNING: fill %s is already recorded; not settling it again", f.Key)
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("failed to record trade: %v", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		log.Printf("WARNING: trade %d is already recorded; not settling it again", f.TradeID)
-		return nil
 	}
 
 	// Lock order rows before user rows, the same order cancellation uses, so
@@ -105,7 +113,7 @@ func (s *SettlementService) SettleFill(f Fill) error {
 
 	// Trades between two bots move no money in the database.
 	if f.Buyer.UserID != 0 || f.Seller.UserID != 0 {
-		if err := postJournal(tx, "trade", fmt.Sprintf("trade:%d", f.TradeID), entries...); err != nil {
+		if err := postJournal(tx, "trade", fmt.Sprintf("trade:%d", tradeID), entries...); err != nil {
 			return err
 		}
 	}

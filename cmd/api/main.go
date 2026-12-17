@@ -84,8 +84,8 @@ func loadTradeHistory(ex *engine.Exchange, ts *services.TradeService) {
 	ex.LoadTrades(trades)
 	log.Printf("Loaded %d trades from the last %s", len(trades), tradeHistoryWindow)
 
-	// Trade IDs are settlement's idempotency key, so they must never repeat,
-	// even after a quiet day with no trades in the window above.
+	// Keep the trade tape's IDs counting up from the last saved trade, even
+	// after a quiet day with no trades in the window above.
 	lastID, err := ts.LastTradeID()
 	if err != nil {
 		log.Fatalf("Could not read the last trade ID: %v", err)

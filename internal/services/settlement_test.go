@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,20 +57,17 @@ func balance(t *testing.T, db *sql.DB, userID int) int64 {
 	return b
 }
 
-// nextTradeID returns a trade ID no other test run has used.
-func nextTradeID(t *testing.T, db *sql.DB) int64 {
-	t.Helper()
-	id, err := NewTradeService(db).LastTradeID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id + 1
+var keySeq atomic.Int64
+
+// newFillKey returns a fill key no other test run has used.
+func newFillKey() string {
+	return fmt.Sprintf("test-%d-%d", time.Now().UnixNano(), keySeq.Add(1))
 }
 
 func settle(t *testing.T, db *sql.DB, qty int, price int64, buyer, seller FillSide) Fill {
 	t.Helper()
 	f := Fill{
-		TradeID: nextTradeID(t, db), Symbol: "TEST", Price: price, Quantity: qty,
+		Key: newFillKey(), Symbol: "TEST", Price: price, Quantity: qty,
 		TakerSide: "buy", ExecutedAt: time.Now(), Buyer: buyer, Seller: seller,
 	}
 	if err := NewSettlementService(db).SettleFill(f); err != nil {
@@ -233,6 +231,42 @@ func TestSettleFillIsIdempotent(t *testing.T) {
 	assertReconciled(t, db)
 }
 
+// Two server processes running side by side, as during a deploy, number
+// their trades from the same point. Their fills must both be settled, not
+// mistaken for repeats of each other.
+func TestTwoServersSettlingAtOnce(t *testing.T) {
+	db := testDB(t)
+	orders := NewOrderService(db)
+	gina, hugo := newUser(t, db), newUser(t, db)
+	ginaBuy, err := orders.PlaceBuyOrderAtomically(gina, "TEST", 1, 100_00)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hugoBuy, err := orders.PlaceBuyOrderAtomically(hugo, "TEST", 1, 100_00)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run := fmt.Sprintf("%d", time.Now().UnixNano())
+	settlement := NewSettlementService(db)
+	for _, f := range []Fill{
+		{Key: "old-" + run + ":1042", Buyer: FillSide{gina, ginaBuy.ID, 100_00}},
+		{Key: "new-" + run + ":1042", Buyer: FillSide{hugo, hugoBuy.ID, 100_00}},
+	} {
+		f.Symbol, f.Price, f.Quantity, f.TakerSide, f.ExecutedAt = "TEST", 100_00, 1, "buy", time.Now()
+		if err := settlement.SettleFill(f); err != nil {
+			t.Fatalf("SettleFill %s: %v", f.Key, err)
+		}
+	}
+
+	for _, id := range []int{ginaBuy.ID, hugoBuy.ID} {
+		if n, status := filled(t, db, id); n != 1 || status != "completed" {
+			t.Errorf("order %d: filled %d, %s; want 1, completed", id, n, status)
+		}
+	}
+	assertReconciled(t, db)
+}
+
 // A fill that fails part way through saves nothing at all.
 func TestFailedSettlementSavesNothing(t *testing.T) {
 	db := testDB(t)
@@ -245,7 +279,7 @@ func TestFailedSettlementSavesNothing(t *testing.T) {
 	// The seller does not exist, so the last step (crediting the seller's
 	// cash) fails after the trade, the fill and Erin's shares were written.
 	f := Fill{
-		TradeID: nextTradeID(t, db), Symbol: "TEST", Price: 100_00, Quantity: 1, TakerSide: "buy",
+		Key: newFillKey(), Symbol: "TEST", Price: 100_00, Quantity: 1, TakerSide: "buy",
 		ExecutedAt: time.Now(), Buyer: FillSide{erin, buy.ID, 100_00}, Seller: FillSide{UserID: -1},
 	}
 	if err := NewSettlementService(db).SettleFill(f); err == nil {
@@ -253,7 +287,7 @@ func TestFailedSettlementSavesNothing(t *testing.T) {
 	}
 
 	var trades int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM trades WHERE id = $1`, f.TradeID).Scan(&trades); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM trades WHERE fill_key = $1`, f.Key).Scan(&trades); err != nil {
 		t.Fatal(err)
 	}
 	if n, status := filled(t, db, buy.ID); trades != 0 || n != 0 || status != "active" {

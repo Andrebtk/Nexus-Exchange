@@ -2,7 +2,10 @@ package engine
 
 import (
 	"Nexus/internal/services"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"strconv"
 	"sync"
@@ -54,7 +57,8 @@ type Exchange struct {
 	tapes map[string]*tradeTape // recent trades per symbol
 	mu    sync.RWMutex
 
-	tradeSeq atomic.Int64 // last trade ID handed out
+	tradeSeq   atomic.Int64 // last trade ID handed out
+	instanceID string       // random per process; prefixes fill keys
 
 	bot botWallet
 
@@ -73,14 +77,26 @@ func NewExchange(settlement *services.SettlementService) *Exchange {
 		settlement:     settlement,
 		settlementChan: make(chan SettlementJob, 10000), // buffer for bursts of fills
 		whenSettled:    make(chan func()),
+		instanceID:     newInstanceID(),
 	}
 
 	go ex.runSettlementWorker()
 	return ex
 }
 
+// newInstanceID returns a random ID for this server process. During a deploy
+// two processes run side by side; their fill keys must never collide.
+func newInstanceID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
+	}
+	return hex.EncodeToString(b)
+}
+
 // SetLastTradeID makes new trade IDs continue after id, the highest one
-// already saved. Call it before any order is routed.
+// already saved, so the trade tape keeps counting up after a restart. Call it
+// before any order is routed.
 func (e *Exchange) SetLastTradeID(id int64) {
 	if id > e.tradeSeq.Load() {
 		e.tradeSeq.Store(id)
@@ -203,7 +219,7 @@ func (e *Exchange) processSettlementJob(job SettlementJob) {
 		return
 	}
 	fill := services.Fill{
-		TradeID:    job.Trade.ID,
+		Key:        fmt.Sprintf("%s:%d", e.instanceID, job.Trade.ID),
 		Symbol:     job.Trade.Symbol,
 		Price:      int64(job.Price),
 		Quantity:   job.MatchedQuantity,
@@ -223,10 +239,10 @@ func (e *Exchange) processSettlementJob(job SettlementJob) {
 		if attempt == settleAttempts {
 			// Nothing of this fill was saved. The database stays consistent; the
 			// in-memory book is rebuilt from it on the next restart.
-			log.Printf("ERROR: Giving up on settling trade %d after %d attempts: %v", fill.TradeID, attempt, err)
+			log.Printf("ERROR: Giving up on settling fill %s after %d attempts: %v", fill.Key, attempt, err)
 			return
 		}
-		log.Printf("WARNING: Settling trade %d failed (attempt %d), retrying: %v", fill.TradeID, attempt, err)
+		log.Printf("WARNING: Settling fill %s failed (attempt %d), retrying: %v", fill.Key, attempt, err)
 		time.Sleep(time.Duration(attempt) * 200 * time.Millisecond)
 	}
 }

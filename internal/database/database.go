@@ -103,6 +103,22 @@ func createTables() error {
 		// Added after the trades table first shipped; a no-op on new databases.
 		{"trades user flag", `ALTER TABLE trades ADD COLUMN IF NOT EXISTS involves_user BOOLEAN NOT NULL DEFAULT false`},
 		{"trades index", `CREATE INDEX IF NOT EXISTS idx_trades_executed_at ON trades (executed_at)`},
+		// Settlement's idempotency key: one per fill, unique to the server
+		// process that matched it. Older rows have none.
+		{"trades fill key", `ALTER TABLE trades ADD COLUMN IF NOT EXISTS fill_key VARCHAR(40)`},
+		{"trades fill key index", `CREATE UNIQUE INDEX IF NOT EXISTS idx_trades_fill_key ON trades (fill_key)`},
+		// Trades were briefly numbered by the server rather than the database;
+		// move the ID sequence past them so new IDs never clash.
+		{"trades id sequence", `
+		DO $$
+		DECLARE
+			seq regclass := pg_get_serial_sequence('trades', 'id')::regclass;
+			top bigint := (SELECT COALESCE(MAX(id), 0) FROM trades);
+		BEGIN
+			IF top > COALESCE(pg_sequence_last_value(seq), 0) THEN
+				PERFORM setval(seq, top);
+			END IF;
+		END $$`},
 		// Double-entry ledger: every money movement is a journal whose entries
 		// sum to zero. "cash" and "reserved" belong to a user; "bot" (the
 		// market-maker) and "funding" (where starting balances come from) don't.
