@@ -5,9 +5,11 @@ import { useMarketData } from '../hooks/useMarketData';
 import { useProfitLoss } from '../hooks/useProfitLoss';
 import { useStockOwnership } from '../hooks/useStockOwnership';
 import { useActiveOrders } from '../hooks/useActiveOrders';
+import { useTrades } from '../hooks/useTrades';
 import { Header } from '../components/trading/Header';
 import { InstrumentBar } from '../components/trading/InstrumentBar';
-import { PriceChart } from '../components/trading/PriceChart';
+import { ChartPanel } from '../components/trading/ChartPanel';
+import { RecentTrades } from '../components/trading/RecentTrades';
 import { AccountSummary } from '../components/trading/AccountSummary';
 import { OrderBook } from '../components/trading/OrderBook';
 import { OrderForm } from '../components/trading/OrderForm';
@@ -27,7 +29,8 @@ function TradingPage() {
     return SYMBOLS.includes(saved) ? saved : SYMBOLS[0];
   });
 
-  const { orderBook, currentPrice, priceHistory, status } = useMarketData(activeSymbol);
+  const { orderBook, currentPrice, status } = useMarketData(activeSymbol);
+  const { trades } = useTrades(activeSymbol);
   const profitLoss = useProfitLoss(currentUser?.id);
   const { stockOwnership, refresh: refreshOwnership } = useStockOwnership(currentUser?.id);
   const activeOrders = useActiveOrders(currentUser?.id);
@@ -63,11 +66,13 @@ function TradingPage() {
           onSelect={selectSymbol}
           currentPrice={currentPrice}
           orderBook={orderBook}
+          trades={trades}
         />
 
         <div className="trade-grid">
-          <PriceChart symbol={activeSymbol} priceHistory={priceHistory} status={status} />
+          <ChartPanel symbol={activeSymbol} status={status} />
           <OrderBook orderBook={orderBook} currentPrice={currentPrice} />
+          <RecentTrades symbol={activeSymbol} trades={trades} />
 
           <div className="area-side">
             <OrderForm

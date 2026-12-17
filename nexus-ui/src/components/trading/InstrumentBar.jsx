@@ -1,7 +1,11 @@
 import { formatPrice, formatUSD } from '../../format';
 
-// Symbol tabs plus the selected symbol's mid price, best bid/ask and spread.
-export function InstrumentBar({ symbols, activeSymbol, onSelect, currentPrice, orderBook }) {
+// Symbol tabs plus the selected symbol's last trade, mid price, best bid/ask
+// and spread. The last price is green or red by the direction of its tick.
+export function InstrumentBar({ symbols, activeSymbol, onSelect, currentPrice, orderBook, trades = [] }) {
+  const last = trades[0];
+  const prev = trades.find(t => last && t.price !== last.price);
+  const tick = last && prev ? (last.price > prev.price ? 'up' : 'down') : '';
   const bestBid = orderBook.bids?.[0]?.price;
   const bestAsk = orderBook.asks?.[0]?.price;
   const spread = bestBid != null && bestAsk != null ? bestAsk - bestBid : null;
@@ -25,8 +29,12 @@ export function InstrumentBar({ symbols, activeSymbol, onSelect, currentPrice, o
 
       <div className="stats">
         <div className="stat">
-          <span className="stat__label">{activeSymbol} / USD · Mid</span>
-          <span className="stat__value stat__value--lg num">{currentPrice > 0 ? formatUSD(currentPrice) : dash}</span>
+          <span className="stat__label">{activeSymbol} / USD · Last</span>
+          <span className={`stat__value stat__value--lg num ${tick}`}>{last ? formatPrice(last.price) : dash}</span>
+        </div>
+        <div className="stat">
+          <span className="stat__label">Mid</span>
+          <span className="stat__value num">{currentPrice > 0 ? formatUSD(currentPrice) : dash}</span>
         </div>
         <div className="stat">
           <span className="stat__label">Best bid</span>

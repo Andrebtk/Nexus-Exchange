@@ -12,8 +12,7 @@
   "dependencies": {
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "react-router-dom": "^7.11.0",
-    "recharts": "^3.9.2"
+    "react-router-dom": "^7.11.0"
   },
   "devDependencies": {
     "@types/react": "^19.2.17",
@@ -21,5 +20,8 @@
     "@vitejs/plugin-react": "^6.0.3",
     "oxlint": "^1.71.0",
     "vite": "^8.1.1"
+  },
+  "engines": {
+    "node": ">=20.19"
   }
 }

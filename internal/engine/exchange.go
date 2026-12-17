@@ -6,6 +6,8 @@ import (
 	"log"
 	"strconv"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // SettlementJob is one fill to settle in the database: the maker and taker
@@ -15,6 +17,7 @@ type SettlementJob struct {
 	TakerOrder      Order
 	MatchedQuantity int
 	Price           uint64
+	Trade           Trade
 }
 
 // botStartingBalance is the market-maker bot's in-memory cash.
@@ -44,10 +47,13 @@ func (w *botWallet) add(amount float64) {
 
 // Exchange routes orders to one order book per symbol. Each book has its own
 // lock, so orders on different symbols are matched in parallel; e.mu only
-// guards the books map itself.
+// guards the books and tapes maps themselves.
 type Exchange struct {
 	books map[string]*OrderBook
+	tapes map[string]*tradeTape // recent trades per symbol
 	mu    sync.RWMutex
+
+	tradeSeq atomic.Int64 // last trade ID handed out
 
 	bot botWallet
 
@@ -55,6 +61,7 @@ type Exchange struct {
 	orderService        *services.OrderService
 	postgresUserService *services.PostgresUserService
 	costBasisService    *services.CostBasisService
+	tradeService        *services.TradeService
 
 	settlementChan chan SettlementJob
 }
@@ -69,6 +76,7 @@ func NewExchange(
 ) *Exchange {
 	ex := &Exchange{
 		books:               make(map[string]*OrderBook),
+		tapes:               make(map[string]*tradeTape),
 		bot:                 botWallet{balance: botStartingBalance},
 		transactionService:  transactionService,
 		orderService:        orderService,
@@ -79,6 +87,12 @@ func NewExchange(
 
 	go ex.runSettlementWorker()
 	return ex
+}
+
+// SetTradeService makes the exchange save every trade to the database. Call it
+// before any order is routed.
+func (e *Exchange) SetTradeService(ts *services.TradeService) {
+	e.tradeService = ts
 }
 
 func (e *Exchange) runSettlementWorker() {
@@ -100,6 +114,7 @@ func (e *Exchange) getOrCreateBook(symbol string) *OrderBook {
 	if book, ok = e.books[symbol]; !ok {
 		book = NewOrderBook()
 		e.books[symbol] = book
+		e.tapes[symbol] = &tradeTape{}
 	}
 	return book
 }
@@ -119,23 +134,46 @@ func (e *Exchange) RouteOrder(o *Order) {
 	}
 
 	book := e.getOrCreateBook(o.Symbol)
+	tape := e.getTape(o.Symbol)
 
-	// Queue fills while still holding the book lock, so fills from one book
-	// reach the settlement worker in the order they happened. Copies are taken
-	// here because the next order on this book may modify the maker.
+	side := "sell"
+	if o.IsBuy {
+		side = "buy"
+	}
+
+	// Record trades and queue fills while still holding the book lock, so both
+	// are in the order the fills happened. Copies are taken here because the
+	// next order on this book may modify the maker.
 	book.mu.Lock()
 	defer book.mu.Unlock()
 	for _, fill := range book.processLocked(o) {
+		trade := Trade{
+			ID:       e.tradeSeq.Add(1),
+			Symbol:   o.Symbol,
+			Price:    fill.Price,
+			Quantity: fill.Quantity,
+			Side:     side,
+			User:     o.UserID != botUserID || fill.MakerOrder.UserID != botUserID,
+			Time:     time.Now(),
+		}
+		tape.add(trade)
 		e.settlementChan <- SettlementJob{
 			MakerOrder:      *fill.MakerOrder,
 			TakerOrder:      *o,
 			MatchedQuantity: fill.Quantity,
 			Price:           fill.Price,
+			Trade:           trade,
 		}
 	}
 }
 
 func (e *Exchange) processSettlementJob(job SettlementJob) {
+	if e.tradeService != nil {
+		t := job.Trade
+		if err := e.tradeService.RecordTrade(t.Symbol, t.Price, t.Quantity, t.Side, t.User, t.Time); err != nil {
+			log.Printf("ERROR: Failed to save %s trade: %v", t.Symbol, err)
+		}
+	}
 	e.settleSide(job.MakerOrder, job.MatchedQuantity, job.Price)
 	e.settleSide(job.TakerOrder, job.MatchedQuantity, job.Price)
 }

@@ -1,5 +1,4 @@
-/* Nexus design tokens and component styles.
-   Keep colours in sync with src/theme.js (used by the chart). */
+/* Nexus design tokens and component styles. */
 
 :root {
   color-scheme: dark;
@@ -115,7 +114,7 @@ a:hover {
   grid-template-columns: minmax(0, 1fr) 300px 340px;
   grid-template-areas:
     "chart book side"
-    "orders orders side";
+    "orders trades side";
   grid-template-rows: minmax(440px, 2fr) minmax(180px, 1fr);
   gap: 8px;
 }
@@ -124,9 +123,11 @@ a:hover {
 .trade-grid > .area-book { grid-area: book; }
 .trade-grid > .area-side { grid-area: side; }
 .trade-grid > .area-orders { grid-area: orders; }
+.trade-grid > .area-trades { grid-area: trades; }
 
 .area-chart,
-.area-orders {
+.area-orders,
+.area-trades {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -201,6 +202,7 @@ a:hover {
     grid-template-areas:
       "chart chart"
       "book side"
+      "trades side"
       "orders orders";
     grid-template-rows: auto;
   }
@@ -211,7 +213,7 @@ a:hover {
 @media (max-width: 700px) {
   .trade-grid {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "chart" "side" "book" "orders";
+    grid-template-areas: "chart" "side" "book" "trades" "orders";
   }
 }
 
@@ -1117,3 +1119,99 @@ a:hover {
 .panel--grow .table-empty {
   padding: 14px;
 }
+
+/* ---------- Candlestick chart ---------- */
+
+.chart {
+  position: relative;
+}
+
+.candle-chart {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.candle-chart svg {
+  display: block;
+  font-family: var(--font);
+}
+
+.candle-legend {
+  position: absolute;
+  top: 6px;
+  left: 12px;
+  display: flex;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--text-3);
+  pointer-events: none;
+}
+
+.candle-legend b {
+  font-weight: 500;
+  color: var(--text);
+}
+
+.candle-legend b.up { color: var(--buy); }
+.candle-legend b.down { color: var(--sell); }
+
+.cc-grid { stroke: var(--border); stroke-width: 1; }
+.cc-border { stroke: var(--border-strong); stroke-width: 1; }
+.cc-axis { fill: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+.cc-up line, .cc-up rect { stroke: var(--buy); fill: var(--buy); }
+.cc-down line, .cc-down rect { stroke: var(--sell); fill: var(--sell); }
+.cc-up rect, .cc-down rect { stroke-width: 0; }
+.cc-up .cc-vol, .cc-down .cc-vol { opacity: 0.35; }
+
+.cc-last { stroke-dasharray: 3 3; opacity: 0.7; }
+.cc-tag-text { fill: #fff; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.cc-cross line { stroke: var(--text-3); stroke-dasharray: 3 3; stroke-width: 1; }
+.cc-cross-tag { fill: var(--surface-3); stroke: var(--border-strong); }
+
+/* Small segmented buttons in a panel header (chart interval). */
+.seg-tabs {
+  display: flex;
+  gap: 2px;
+}
+
+.seg-tab {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.seg-tab:hover { color: var(--text); }
+
+.seg-tab[aria-pressed="true"] {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+/* ---------- Trade tape ---------- */
+
+.tape__row {
+  font-size: 12px;
+}
+
+.tape__row--new-buy { animation: flash-buy 0.9s ease-out; }
+.tape__row--new-sell { animation: flash-sell 0.9s ease-out; }
+
+@keyframes flash-buy { from { background: rgba(46, 189, 133, 0.25); } }
+@keyframes flash-sell { from { background: rgba(239, 83, 80, 0.25); } }
+
+/* ---------- Leaderboard ---------- */
+
+.table tbody tr.row--me td {
+  background: rgba(76, 141, 255, 0.08);
+}
+
+.rank { color: var(--text-3); font-weight: 600; }
+.rank--1, .rank--2, .rank--3 { color: var(--text); }

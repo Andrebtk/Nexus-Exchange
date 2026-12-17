@@ -8,13 +8,13 @@ This document describes the environment variables required for secure operation 
 - **Purpose**: Used for signing and verifying JSON Web Tokens (JWT) for authentication
 - **Format**: A strong, random string (32+ characters recommended)
 - **Example**: `export JWT_SECRET="your-strong-random-secret-here-with-at-least-32-characters"`
-- **Security Note**: The previous hardcoded secret "NexusPassword" has been removed from the codebase
+- **Security Note**: Never commit a real secret; generate one with `openssl rand -base64 48`
 
 ### TWELVEDATA_API_KEY
 - **Purpose**: API key for accessing TwelveData financial data services
 - **Format**: Your TwelveData API key (alphanumeric string)
 - **Example**: `export TWELVEDATA_API_KEY="your-twelvedata-api-key-here"`
-- **Security Note**: The previous hardcoded API key "081f90e89a2447a48c79296b458cfd98" has been removed from the codebase
+- **Security Note**: Set it only as an environment variable (in `.env` locally, in the Render dashboard in production)
 
 ## Setup Instructions
 

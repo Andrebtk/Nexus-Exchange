@@ -89,6 +89,41 @@ func restoreOrderBooks(ex *engine.Exchange, orderService *services.OrderService)
 	log.Printf("Restored %d active orders into the matching engine", restored)
 }
 
+// tradeHistoryWindow is how much trade history is loaded into memory at
+// startup and kept in the database.
+const (
+	tradeHistoryWindow = 24 * time.Hour
+	tradeRetention     = 7 * 24 * time.Hour
+)
+
+// loadTradeHistory fills the in-memory trade tapes from the database, so the
+// chart and recent trades survive a restart.
+func loadTradeHistory(ex *engine.Exchange, ts *services.TradeService) {
+	stored, err := ts.TradesSince(time.Now().Add(-tradeHistoryWindow))
+	if err != nil {
+		log.Printf("WARNING: Could not load trade history: %v", err)
+		return
+	}
+	trades := make([]engine.Trade, len(stored))
+	for i, t := range stored {
+		trades[i] = engine.Trade{ID: t.ID, Symbol: t.Symbol, Price: t.Price, Quantity: t.Quantity, Side: t.TakerSide, User: t.User, Time: t.ExecutedAt}
+	}
+	ex.LoadTrades(trades)
+	log.Printf("Loaded %d trades from the last %s", len(trades), tradeHistoryWindow)
+}
+
+// pruneOldTrades deletes trades past the retention period, now and then hourly.
+func pruneOldTrades(ts *services.TradeService) {
+	for {
+		if n, err := ts.DeleteTradesBefore(time.Now().Add(-tradeRetention)); err != nil {
+			log.Printf("WARNING: Could not prune old trades: %v", err)
+		} else if n > 0 {
+			log.Printf("Pruned %d trades older than %s", n, tradeRetention)
+		}
+		time.Sleep(time.Hour)
+	}
+}
+
 func main() {
 	loadEnv()
 
@@ -114,6 +149,10 @@ func main() {
 		userService,
 		services.NewCostBasisService(db),
 	)
+	tradeService := services.NewTradeService(db)
+	ex.SetTradeService(tradeService)
+	loadTradeHistory(ex, tradeService)
+	go pruneOldTrades(tradeService)
 	restoreOrderBooks(ex, orderService)
 
 	oracleKey := os.Getenv("TWELVEDATA_API_KEY")
@@ -131,5 +170,5 @@ func main() {
 	go marketMakerBot(ex, "TSLA", 200, po)
 
 	api.SetJWTSecret(jwtSecret)
-	api.StartAPI(ex, orderService, userService)
+	api.StartAPI(ex, orderService, userService, services.NewLeaderboardService(db))
 }

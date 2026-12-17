@@ -24,6 +24,7 @@ export function Header({ status }) {
         <nav className="nav">
           <NavLink to="/" end className="nav__link">Trade</NavLink>
           {signedIn && <NavLink to="/profile" className="nav__link">Portfolio</NavLink>}
+          <NavLink to="/leaderboard" className="nav__link">Leaderboard</NavLink>
         </nav>
 
         <div className="topbar__right">

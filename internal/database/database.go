@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"time"
 
 	_ "github.com/lib/pq"
 )
@@ -24,6 +25,12 @@ func InitDB() (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database connection: %v", err)
 	}
+
+	// Keep the pool small: hosted Postgres (e.g. Supabase's free plan) caps
+	// connections, and unbounded pools fail under load once the cap is hit.
+	DB.SetMaxOpenConns(10)
+	DB.SetMaxIdleConns(5)
+	DB.SetConnMaxIdleTime(5 * time.Minute)
 
 	// Test the database connection
 	err = DB.Ping()
@@ -92,6 +99,19 @@ func createTables() error {
 			total_cost DECIMAL(15, 2) NOT NULL DEFAULT 0,
 			PRIMARY KEY (user_id, symbol)
 		)`},
+		{"trades table", `
+		CREATE TABLE IF NOT EXISTS trades (
+			id BIGSERIAL PRIMARY KEY,
+			symbol VARCHAR(10) NOT NULL,
+			price BIGINT NOT NULL,
+			quantity INTEGER NOT NULL,
+			taker_side VARCHAR(4) NOT NULL,
+			involves_user BOOLEAN NOT NULL DEFAULT false,
+			executed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`},
+		// Added after the trades table first shipped; a no-op on new databases.
+		{"trades user flag", `ALTER TABLE trades ADD COLUMN IF NOT EXISTS involves_user BOOLEAN NOT NULL DEFAULT false`},
+		{"trades index", `CREATE INDEX IF NOT EXISTS idx_trades_executed_at ON trades (executed_at)`},
 	}
 
 	// Databases created before filled_quantity existed need the column added

@@ -32,6 +32,68 @@ func GetTickersHandler(ex *engine.Exchange) gin.HandlerFunc {
 	}
 }
 
+// queryInt reads an integer query parameter, clamped to [1, max], with a default.
+func queryInt(c *gin.Context, name string, def, max int) int {
+	n, err := strconv.Atoi(c.Query(name))
+	if err != nil || n < 1 {
+		return def
+	}
+	if n > max {
+		return max
+	}
+	return n
+}
+
+// GetTradesHandler returns a symbol's most recent trades, newest first.
+// Query: symbol (required), limit (default 50, max 200), users=1 for only
+// trades that involve a real user (not bot against bot).
+func GetTradesHandler(ex *engine.Exchange) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		symbol := c.Query("symbol")
+		if symbol == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Missing symbol parameter"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"symbol": symbol,
+			"trades": ex.RecentTrades(symbol, queryInt(c, "limit", 50, 200), c.Query("users") == "1"),
+		})
+	}
+}
+
+// candleIntervals are the chart intervals the API accepts.
+var candleIntervals = map[string]time.Duration{
+	"5s":  5 * time.Second,
+	"15s": 15 * time.Second,
+	"1m":  time.Minute,
+	"5m":  5 * time.Minute,
+	"15m": 15 * time.Minute,
+}
+
+// GetCandlesHandler returns OHLCV candles built from a symbol's trades,
+// oldest first. Query: symbol (required), interval (5s, 15s, 1m, 5m or 15m;
+// default 1m), limit (default 120, max 500).
+func GetCandlesHandler(ex *engine.Exchange) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		symbol := c.Query("symbol")
+		if symbol == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Missing symbol parameter"})
+			return
+		}
+		name := c.DefaultQuery("interval", "1m")
+		interval, ok := candleIntervals[name]
+		if !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "interval must be one of 5s, 15s, 1m, 5m, 15m"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"symbol":   symbol,
+			"interval": name,
+			"candles":  ex.Candles(symbol, interval, queryInt(c, "limit", 120, 500)),
+		})
+	}
+}
+
 func GetOrderBookHandler(ex *engine.Exchange) gin.HandlerFunc {
 	return func(c *gin.Context) {
 
@@ -470,16 +532,29 @@ func CORSMiddleware() gin.HandlerFunc {
 	}
 }
 
-func StartAPI(ex *engine.Exchange, orderService *services.OrderService, userService *services.PostgresUserService) {
-	router := gin.Default()
+func StartAPI(ex *engine.Exchange, orderService *services.OrderService, userService *services.PostgresUserService, leaderboardService *services.LeaderboardService) {
+	// Release mode unless GIN_MODE says otherwise (e.g. GIN_MODE=debug locally).
+	if os.Getenv("GIN_MODE") == "" {
+		gin.SetMode(gin.ReleaseMode)
+	}
+	router := gin.New()
+	// Don't log the endpoints the UI polls every second; they would bury
+	// everything else in the logs.
+	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{
+		SkipPaths: []string{"/", "/health", "/testing", "/book", "/trades", "/candles", "/current-prices", "/orders/active", "/profit-loss", "/auth/me", "/auth/stock-ownership", "/leaderboard"},
+	}), gin.Recovery())
 	router.SetTrustedProxies(nil)
 	router.Use(CORSMiddleware())
 
 	// Public routes
+	router.GET("/", HealthHandler) // hosting health checks often probe the root
 	router.GET("/health", HealthHandler)
 	router.GET("/testing", HealthHandler) // kept for existing health checks
 	router.GET("/tickers", GetTickersHandler(ex))
 	router.GET("/book", GetOrderBookHandler(ex))
+	router.GET("/trades", GetTradesHandler(ex))
+	router.GET("/candles", GetCandlesHandler(ex))
+	router.GET("/leaderboard", GetLeaderboardHandler(ex, leaderboardService))
 	router.GET("/current-prices", GetCurrentStockPricesHandler(ex))
 
 	// Order routes (require authentication)

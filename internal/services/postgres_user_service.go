@@ -40,7 +40,7 @@ func (s *PostgresUserService) RegisterUser(user models.UserRegistration) (*model
 		INSERT INTO users (username, email, password_hash, balance, profit, loss)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING id, username, email, balance, profit, loss, created_at, updated_at`,
-		user.Username, user.Email, string(hashedPassword), 1000.00, 0.00, 0.00,
+		user.Username, user.Email, string(hashedPassword), StartingBalance, 0.00, 0.00,
 	).Scan(
 		&postgresUser.ID, &postgresUser.Username, &postgresUser.Email,
 		&postgresUser.Balance, &postgresUser.Profit, &postgresUser.Loss,
