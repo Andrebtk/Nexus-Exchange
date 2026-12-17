@@ -10,7 +10,7 @@ type Order struct {
 	Price     uint64 // limit price in cents
 	TimeStamp time.Time
 	UserID    string
-	DBOrderID int // Database order ID for PostgreSQL users
+	DBOrderID int // database order ID; negative for bot orders, which are not saved
 
 	next *Order
 	prev *Order

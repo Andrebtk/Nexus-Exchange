@@ -109,7 +109,7 @@ func (ob *OrderBook) matchBuy(o *Order) []Fill {
 				o.Quantity -= matchedQty
 				tmp.Quantity = 0 // fully matched
 				delete(ob.orders, tmp.Id)
-				if tmp.DBOrderID > 0 {
+				if tmp.DBOrderID != 0 {
 					delete(ob.ordersByDBID, tmp.DBOrderID)
 				}
 				fills = append(fills, Fill{
@@ -158,7 +158,7 @@ func (ob *OrderBook) matchSell(o *Order) []Fill {
 				o.Quantity -= matchedQty
 				tmp.Quantity = 0 // fully matched
 				delete(ob.orders, tmp.Id)
-				if tmp.DBOrderID > 0 {
+				if tmp.DBOrderID != 0 {
 					delete(ob.ordersByDBID, tmp.DBOrderID)
 				}
 				fills = append(fills, Fill{
@@ -208,7 +208,7 @@ func (ob *OrderBook) placeMakerOrder(o *Order) {
 	limit.AddOrder(o)
 
 	ob.orders[o.Id] = o
-	if o.DBOrderID > 0 {
+	if o.DBOrderID != 0 {
 		ob.ordersByDBID[o.DBOrderID] = o
 	}
 }
@@ -235,6 +235,14 @@ func (ob *OrderBook) processLocked(o *Order) []Fill {
 	}
 
 	return fills
+}
+
+// Has reports whether the order with this ID is resting in the book.
+func (ob *OrderBook) Has(dbOrderID int) bool {
+	ob.mu.RLock()
+	defer ob.mu.RUnlock()
+	_, ok := ob.ordersByDBID[dbOrderID]
+	return ok
 }
 
 // CancelOrder removes a resting (unfilled) order from the book by its

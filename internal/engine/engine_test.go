@@ -353,7 +353,7 @@ func TestRouteOrderConcurrentSymbols(t *testing.T) {
 			for i := 0; i < 500; i++ {
 				user := "42"
 				if i%2 == 0 {
-					user = botUserID
+					user = BotUserID
 				}
 				ex.RouteOrder(&Order{
 					Id:       fmt.Sprintf("w%d_%d", w, i),

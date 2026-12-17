@@ -64,7 +64,7 @@ export function CandleChart({ candles, intervalSeconds }) {
     hi = Math.max(hi, c.high);
     maxVol = Math.max(maxVol, c.volume);
   }
-  const pad = Math.max(100, (hi - lo) * 0.08); // at least $1
+  const pad = Math.max(5, (hi - lo) * 0.08); // at least 5 cents
   const yMin = lo - pad;
   const yMax = hi + pad;
   const yAt = (p) => TOP + ((yMax - p) / (yMax - yMin)) * priceH;

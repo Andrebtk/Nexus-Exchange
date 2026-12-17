@@ -17,7 +17,7 @@ Nexus is a full-stack stock exchange simulator. A Go matching engine fills limit
 - **Double-entry ledger**: every cash movement is a journal whose entries sum to zero, enforced by a database trigger. Balances are reconciled against the ledger on startup and hourly.
 - **Self-trade prevention**: an order that would match the same user's resting order is rejected.
 - **Average-cost P&L**: cost basis per user and symbol, with realized profit and loss on every sell.
-- **Market-maker bots** quote around prices from a [Twelve Data](https://twelvedata.com) feed (or fixed fallback prices without an API key).
+- **Market-maker bots** (`internal/marketmaker`) keep a fair price that moves in small random cent steps and is pulled towards the live [Twelve Data](https://twelvedata.com) price (or a fixed fallback without an API key). Each bot keeps six quotes a side around it, cancels quotes that go stale, and now and then crosses the spread with an immediate-or-cancel order, which is what makes trades.
 - **Trade tape and candles**: every fill is recorded as a trade (price, size, aggressor side, time), saved to PostgreSQL and aggregated into OHLCV candles at 5s, 15s, 1m, 5m and 15m.
 - **Leaderboard**: users ranked by total P&L, with open positions valued at the best bid.
 - **Restart safe**: the in-memory books are rebuilt from open orders, and the last 24 hours of trades are reloaded, on startup.
@@ -64,7 +64,7 @@ React UI ──REST──▶ Gin API ──▶ Exchange.RouteOrder ──▶ Ord
 
 - **Exchange** (`internal/engine/exchange.go`) routes each order to its symbol's book. Fills are queued, in order, to a single settlement worker, which applies each one in a single database transaction (`internal/services/settlement.go`).
 - **OrderBook** keeps sorted `bidPrices` / `askPrices` slices that point to per-price **Limit** levels. Each level holds a doubly linked FIFO queue of orders.
-- **Trade tape** (`internal/engine/trades.go`) records each fill while the book lock is held, so trades are in exact match order. It has its own lock, so reading trades or building candles never blocks matching. Trades are saved by the settlement worker, kept for 7 days, and the last 24 hours are reloaded on startup.
+- **Trade tape** (`internal/engine/trades.go`) records each fill while the book lock is held, so trades are in exact match order. It has its own lock, so reading trades or building candles never blocks matching. Trades are saved by the settlement worker, kept for 2 days, and the last 24 hours are reloaded on startup.
 - **Orders** are stored with their original quantity and a `filled_quantity`, so partial fills survive restarts.
 - **Oracle** (`internal/oracle`) caches Twelve Data prices that the bots quote around.
 
@@ -114,11 +114,12 @@ All prices and money amounts are **integer cents** (`15025` is $150.25). The ord
 ## Project structure
 
 ```text
-├── cmd/api/                  # main.go: service wiring, market-maker bots, server start
+├── cmd/api/                  # main.go: service wiring, startup, server start
 ├── internal/
 │   ├── api/                  # REST handlers, auth, CORS
 │   ├── database/             # Connection, schema and migrations
 │   ├── engine/               # Matching engine, tests and benchmarks
+│   ├── marketmaker/          # Market-maker bots
 │   ├── models/               # Request / response types
 │   ├── oracle/               # Twelve Data price feed
 │   └── services/             # Orders, users, settlement, ledger, leaderboard

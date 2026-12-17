@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"math/rand"
 	"os"
 	"strconv"
 	"time"
@@ -12,41 +11,12 @@ import (
 	"Nexus/internal/api"
 	"Nexus/internal/database"
 	"Nexus/internal/engine"
+	"Nexus/internal/marketmaker"
 	"Nexus/internal/oracle"
 	"Nexus/internal/services"
 
 	"github.com/joho/godotenv"
 )
-
-// marketMakerBot places a small random order near the oracle price every two
-// seconds, so the books always have liquidity to trade against.
-func marketMakerBot(ex *engine.Exchange, symbol string, fallbackPrice uint64, po *oracle.PriceOracle) {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-
-	for range ticker.C {
-		// The oracle caches prices in memory, so this makes no API call.
-		basePrice := float64(fallbackPrice)
-		if p, ok := po.GetPrice(symbol); ok {
-			basePrice = p
-		}
-
-		// Quote within $2 of the oracle price, in whole dollars so the book
-		// stays readable. Prices are in cents.
-		variation := int64(rand.Intn(5)) - 2
-		price := uint64((int64(math.Round(basePrice)) + variation) * 100)
-
-		ex.RouteOrder(&engine.Order{
-			Id:        fmt.Sprintf("bot_maker_%s_%d", symbol, time.Now().UnixNano()),
-			UserID:    "system_bot",
-			Symbol:    symbol,
-			IsBuy:     rand.Intn(2) == 0,
-			Quantity:  rand.Intn(15) + 1,
-			Price:     price,
-			TimeStamp: time.Now(),
-		})
-	}
-}
 
 // loadEnv loads a .env file if one exists (trying a few locations so it works
 // from any working directory). Variables already set in the environment win.
@@ -96,7 +66,7 @@ func restoreOrderBooks(ex *engine.Exchange, orderService *services.OrderService)
 // startup and kept in the database.
 const (
 	tradeHistoryWindow = 24 * time.Hour
-	tradeRetention     = 7 * 24 * time.Hour
+	tradeRetention     = 48 * time.Hour
 )
 
 // loadTradeHistory fills the in-memory trade tapes from the database, so the
@@ -195,10 +165,15 @@ func main() {
 	}
 
 	log.Println("Starting market-maker bots...")
-	go marketMakerBot(ex, "AAPL", 150, po)
-	go marketMakerBot(ex, "MSFT", 400, po)
-	go marketMakerBot(ex, "NVDA", 120, po)
-	go marketMakerBot(ex, "TSLA", 200, po)
+	fallbackPrices := map[string]int64{"AAPL": 150_00, "MSFT": 400_00, "NVDA": 120_00, "TSLA": 200_00}
+	for symbol, fallback := range fallbackPrices {
+		// The oracle caches prices in memory, so this makes no API call.
+		ref := func() (int64, bool) {
+			p, ok := po.GetPrice(symbol)
+			return int64(math.Round(p * 100)), ok
+		}
+		go marketmaker.New(ex, symbol, fallback, ref, time.Now().UnixNano()).Run()
+	}
 
 	api.SetJWTSecret(jwtSecret)
 	api.StartAPI(ex, orderService, userService, services.NewLeaderboardService(db))

@@ -23,8 +23,8 @@ type SettlementJob struct {
 // botStartingBalance is the market-maker bot's in-memory cash, in cents.
 const botStartingBalance = 1_000_000_000
 
-// botUserID identifies orders placed by the in-memory market-maker bot.
-const botUserID = "system_bot"
+// BotUserID identifies orders placed by the in-memory market-maker bots.
+const BotUserID = "system_bot"
 
 // botWallet holds the market-maker bot's cash in cents. Bots on different
 // symbols run in parallel and settlement runs on its own goroutine, so access
@@ -134,7 +134,7 @@ func (e *Exchange) getOrCreateBook(symbol string) *OrderBook {
 
 // RouteOrder matches o in its symbol's book and queues the fills for settlement.
 func (e *Exchange) RouteOrder(o *Order) {
-	if o.UserID == botUserID {
+	if o.UserID == BotUserID {
 		if o.IsBuy && !e.bot.canAfford(int64(o.Quantity)*int64(o.Price)) {
 			log.Printf("WARNING: Bot order %s rejected: insufficient bot balance", o.Id)
 			return
@@ -166,7 +166,7 @@ func (e *Exchange) RouteOrder(o *Order) {
 			Price:    fill.Price,
 			Quantity: fill.Quantity,
 			Side:     side,
-			User:     o.UserID != botUserID || fill.MakerOrder.UserID != botUserID,
+			User:     o.UserID != BotUserID || fill.MakerOrder.UserID != BotUserID,
 			Time:     time.Now(),
 		}
 		tape.add(trade)
@@ -192,10 +192,10 @@ func (e *Exchange) processSettlementJob(job SettlementJob) {
 	amount := int64(job.MatchedQuantity) * int64(job.Price)
 
 	// The bot's cash lives in memory; nothing was reserved when it ordered.
-	if buyer.UserID == botUserID {
+	if buyer.UserID == BotUserID {
 		e.bot.add(-amount)
 	}
-	if seller.UserID == botUserID {
+	if seller.UserID == BotUserID {
 		e.bot.add(amount)
 	}
 
@@ -235,7 +235,7 @@ func (e *Exchange) processSettlementJob(job SettlementJob) {
 // no user or order in the database. RouteOrder has already checked that
 // every other user ID is numeric.
 func fillSide(o Order) services.FillSide {
-	if o.UserID == botUserID {
+	if o.UserID == BotUserID {
 		return services.FillSide{}
 	}
 	userID, _ := strconv.Atoi(o.UserID)

@@ -15,7 +15,7 @@ export function About() {
           so there is always something to trade against.
         </p>
         <dl>
-          <dt>Order type</dt><dd>Limit, whole-dollar prices</dd>
+          <dt>Order type</dt><dd>Limit, priced to the cent</dd>
           <dt>Symbols</dt><dd>AAPL, MSFT, NVDA, TSLA</dd>
           <dt>Starting cash</dt><dd>$1,000 simulated</dd>
           <dt>Stack</dt><dd>Go, Gin, PostgreSQL, React</dd>

@@ -102,10 +102,10 @@ func TestLoadTrades(t *testing.T) {
 func TestUsersOnlyTrades(t *testing.T) {
 	ex := NewExchange(nil)
 	// Bot against bot.
-	ex.RouteOrder(&Order{Id: "1", UserID: botUserID, Symbol: "NVDA", IsBuy: false, Quantity: 1, Price: 120})
-	ex.RouteOrder(&Order{Id: "2", UserID: botUserID, Symbol: "NVDA", IsBuy: true, Quantity: 1, Price: 120})
+	ex.RouteOrder(&Order{Id: "1", UserID: BotUserID, Symbol: "NVDA", IsBuy: false, Quantity: 1, Price: 120})
+	ex.RouteOrder(&Order{Id: "2", UserID: BotUserID, Symbol: "NVDA", IsBuy: true, Quantity: 1, Price: 120})
 	// User buys from the bot.
-	ex.RouteOrder(&Order{Id: "3", UserID: botUserID, Symbol: "NVDA", IsBuy: false, Quantity: 2, Price: 121})
+	ex.RouteOrder(&Order{Id: "3", UserID: BotUserID, Symbol: "NVDA", IsBuy: false, Quantity: 2, Price: 121})
 	ex.RouteOrder(&Order{Id: "4", UserID: "7", Symbol: "NVDA", IsBuy: true, Quantity: 2, Price: 121})
 
 	all := ex.RecentTrades("NVDA", 10, false)
