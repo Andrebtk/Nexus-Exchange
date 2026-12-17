@@ -2,14 +2,14 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, RouterProvider } from 'react-router-dom'
 import './index.css'
-import AppContent from './AppWithAuth.jsx'
-import ProfilePage from './components/ProfilePage'
+import TradingPage from './pages/TradingPage'
+import ProfilePage from './pages/ProfilePage'
 import { AuthProvider } from './context/AuthContext'
 
 const router = createBrowserRouter([
   {
     path: '/',
-    element: <AppContent />,
+    element: <TradingPage />,
   },
   {
     path: '/profile',

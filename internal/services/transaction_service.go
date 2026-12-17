@@ -1,139 +1,36 @@
 package services
 
 import (
-	"Nexus/internal/models"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"log"
 	"strconv"
-	"sync"
 	"time"
 )
 
+// TransactionService records trade cash flows in the transactions table.
 type TransactionService struct {
-	transactions map[string]*models.Transaction
-	db           *sql.DB
-	mu           sync.RWMutex
-}
-
-func NewTransactionService() *TransactionService {
-	return &TransactionService{
-		transactions: make(map[string]*models.Transaction),
-	}
+	db *sql.DB
 }
 
 func NewPostgresTransactionService(db *sql.DB) *TransactionService {
-	return &TransactionService{
-		transactions: make(map[string]*models.Transaction),
-		db:           db,
-	}
+	return &TransactionService{db: db}
 }
 
-func generateID() string {
-	bytes := make([]byte, 16)
-	if _, err := rand.Read(bytes); err != nil {
-		panic(err) // In production, handle this error more gracefully
+// RecordTransaction persists a cash flow for a real (numeric) user. The
+// in-memory market-maker bot is not a database user and is skipped.
+func (ts *TransactionService) RecordTransaction(userID, orderID, transactionType string, amount float64) {
+	if ts == nil || ts.db == nil {
+		return
 	}
-	return hex.EncodeToString(bytes)
-}
-
-func (ts *TransactionService) RecordTransaction(userID, orderID, transactionType string, amount float64) *models.Transaction {
-	ts.mu.Lock()
-	defer ts.mu.Unlock()
-
-	transaction := &models.Transaction{
-		ID:        generateID(),
-		UserID:    userID,
-		OrderID:   orderID,
-		Amount:    amount,
-		Type:      transactionType,
-		Timestamp: time.Now(),
-	}
-
-	ts.transactions[transaction.ID] = transaction
-
-	// If we have a database connection, also persist to database
-	if ts.db != nil {
-		if numericUserID, err := strconv.Atoi(userID); err == nil {
-			_, err := ts.db.Exec(`
-				INSERT INTO transactions (user_id, order_id, amount, type, timestamp)
-				VALUES ($1, $2, $3, $4, $5)`,
-				numericUserID, orderID, amount, transactionType, transaction.Timestamp)
-			if err != nil {
-				if userID != "system_bot" {
-					log.Printf("Warning: Failed to persist transaction to database: %v", err)
-				}
-			}
-		} else {
-			_, err := ts.db.Exec(`
-				INSERT INTO transactions (user_id, order_id, amount, type, timestamp)
-				VALUES ($1, $2, $3, $4, $5)`,
-				userID, orderID, amount, transactionType, transaction.Timestamp)
-			if err != nil {
-				if userID != "system_bot" {
-					log.Printf("Warning: Failed to persist transaction to database: %v", err)
-				}
-			}
-		}
-	}
-
-	return transaction
-}
-
-func (ts *TransactionService) GetTransactions(userID string) []*models.Transaction {
-	ts.mu.RLock()
-	defer ts.mu.RUnlock()
-
-	// If we have a database connection, get transactions from database
-	if ts.db != nil {
-		return ts.getTransactionsFromDB(userID)
-	}
-
-	// Fallback to in-memory transactions
-	var userTransactions []*models.Transaction
-
-	for _, transaction := range ts.transactions {
-		if transaction.UserID == userID {
-			userTransactions = append(userTransactions, transaction)
-		}
-	}
-
-	return userTransactions
-}
-
-func (ts *TransactionService) getTransactionsFromDB(userID string) []*models.Transaction {
-	rows, err := ts.db.Query(`
-		SELECT id, user_id, order_id, amount, type, timestamp
-		FROM transactions
-		WHERE user_id = $1
-		ORDER BY timestamp DESC`, userID)
+	numericUserID, err := strconv.Atoi(userID)
 	if err != nil {
-		log.Printf("Failed to get transactions from database: %v", err)
-		return []*models.Transaction{}
+		return
 	}
-	defer rows.Close()
-
-	var transactions []*models.Transaction
-	for rows.Next() {
-		var t models.Transaction
-		var timestamp time.Time
-		err := rows.Scan(&t.ID, &t.UserID, &t.OrderID, &t.Amount, &t.Type, &timestamp)
-		if err != nil {
-			log.Printf("Failed to scan transaction: %v", err)
-			continue
-		}
-		t.Timestamp = timestamp
-		transactions = append(transactions, &t)
+	_, err = ts.db.Exec(`
+		INSERT INTO transactions (user_id, order_id, amount, type, timestamp)
+		VALUES ($1, $2, $3, $4, $5)`,
+		numericUserID, orderID, amount, transactionType, time.Now())
+	if err != nil {
+		log.Printf("Warning: Failed to persist transaction for user %s: %v", userID, err)
 	}
-
-	return transactions
-}
-
-// GetAllTransactionsForUser gets all transactions for a user (including from database)
-func (ts *TransactionService) GetAllTransactionsForUser(userID string) []*models.Transaction {
-	if ts.db != nil {
-		return ts.getTransactionsFromDB(userID)
-	}
-	return ts.GetTransactions(userID)
 }

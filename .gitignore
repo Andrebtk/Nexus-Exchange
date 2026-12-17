@@ -32,3 +32,8 @@ vendor/
 .Trashes
 ehthumbs.db
 Thumbs.db
+# Local AI-assistant configuration
+gemini.md
+.antigravityignore
+.clineignore
+.continueignore

@@ -1,8 +1,6 @@
-package engine 
-
+package engine
 
 import "time"
-
 
 type Order struct {
 	Id        string

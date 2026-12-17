@@ -1,21 +1,8 @@
 import { useState, useEffect } from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import { useNavigate } from 'react-router-dom';
-
-const API_URL = import.meta.env.VITE_API_URL || "https://nexus-backend-bncw.onrender.com";
-
-
-// "TradingView / Binance" color palette
-const theme = {
-  bg: '#0b0e11',
-  panel: '#181a20',
-  border: '#2b3139',
-  textMain: '#EAECEF',
-  textMuted: '#848E9C',
-  buy: '#0ecb81',
-  sell: '#f6465d',
-  accent: '#2962ff'
-};
+import { API_URL } from '../config';
+import { theme } from '../theme';
 
 function ProfilePage() {
   const { user, setUser, loading: authLoading } = useAuth();
@@ -329,7 +316,7 @@ function ProfilePage() {
                   <tr style={{ borderBottom: `1px solid ${theme.border}` }}>
                     <th style={{ textAlign: 'left', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Symbol</th>
                     <th style={{ textAlign: 'left', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Type</th>
-                    <th style={{ textAlign: 'right', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Quantity</th>
+                    <th style={{ textAlign: 'right', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Filled / Qty</th>
                     <th style={{ textAlign: 'right', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Price</th>
                     <th style={{ textAlign: 'right', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Total</th>
                     <th style={{ textAlign: 'left', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Created</th>
@@ -348,7 +335,7 @@ function ProfilePage() {
                       }}>
                         {order.order_type}
                       </td>
-                      <td style={{ padding: '12px', textAlign: 'right' }}>{order.quantity}</td>
+                      <td style={{ padding: '12px', textAlign: 'right' }}>{order.filled_quantity ?? 0} / {order.quantity}</td>
                       <td style={{ padding: '12px', textAlign: 'right' }}>${Math.round(order.price)}</td>
                       <td style={{ padding: '12px', textAlign: 'right', fontWeight: '600' }}>
                         ${Math.round(order.quantity * order.price)}
@@ -423,7 +410,7 @@ function ProfilePage() {
                   <tr style={{ borderBottom: `1px solid ${theme.border}` }}>
                     <th style={{ textAlign: 'left', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Symbol</th>
                     <th style={{ textAlign: 'left', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Type</th>
-                    <th style={{ textAlign: 'right', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Quantity</th>
+                    <th style={{ textAlign: 'right', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Filled / Qty</th>
                     <th style={{ textAlign: 'right', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Price</th>
                     <th style={{ textAlign: 'right', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Total</th>
                     <th style={{ textAlign: 'left', padding: '12px', color: theme.textMuted, fontSize: '12px', textTransform: 'uppercase' }}>Completed</th>
@@ -441,10 +428,10 @@ function ProfilePage() {
                       }}>
                         {order.order_type}
                       </td>
-                      <td style={{ padding: '12px', textAlign: 'right' }}>{order.quantity}</td>
+                      <td style={{ padding: '12px', textAlign: 'right' }}>{order.filled_quantity ?? 0} / {order.quantity}</td>
                       <td style={{ padding: '12px', textAlign: 'right' }}>${Math.round(order.price)}</td>
                       <td style={{ padding: '12px', textAlign: 'right', fontWeight: '600' }}>
-                        ${Math.round(order.quantity * order.price)}
+                        ${Math.round((order.filled_quantity ?? 0) * order.price)}
                       </td>
                       <td style={{ padding: '12px', color: theme.textMuted, fontSize: '12px' }}>
                         {formatDate(order.updated_at)}

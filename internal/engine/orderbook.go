@@ -12,8 +12,6 @@ type Fill struct {
 	Price      uint64
 }
 
-
-
 type OrderBook struct {
 	Bids map[uint64]*Limit
 	Asks map[uint64]*Limit
@@ -27,12 +25,11 @@ type OrderBook struct {
 	mu sync.RWMutex
 }
 
-
 func NewOrderBook() *OrderBook {
-	return &OrderBook {
-		Bids: make(map[uint64]*Limit),
-		Asks: make(map[uint64]*Limit),
-		orders: make(map[string]*Order),
+	return &OrderBook{
+		Bids:         make(map[uint64]*Limit),
+		Asks:         make(map[uint64]*Limit),
+		orders:       make(map[string]*Order),
 		ordersByDBID: make(map[int]*Order),
 
 		bidPrices: []uint64{},
@@ -42,25 +39,23 @@ func NewOrderBook() *OrderBook {
 
 func (ob *OrderBook) addPrice(price uint64, isBuy bool) {
 	if isBuy {
-		// Bids: Tri décroissant (100, 90, 80...)
-		// On cherche le premier index où la valeur est <= au prix (pour insérer juste avant)
+		// Bids are sorted high to low: find the first price <= this one and insert before it
 		idx := sort.Search(len(ob.bidPrices), func(i int) bool {
 			return ob.bidPrices[i] <= price
 		})
 
-		// Vérifier si le prix existe déjà
+		// Price level already present
 		if idx < len(ob.bidPrices) && ob.bidPrices[idx] == price {
 			return
 		}
 
-		// Insérer au bon endroit
+		// Insert at idx, shifting the rest right
 		ob.bidPrices = append(ob.bidPrices, 0)
 		copy(ob.bidPrices[idx+1:], ob.bidPrices[idx:])
 		ob.bidPrices[idx] = price
 
 	} else {
-		// Asks: Tri croissant (80, 90, 100...)
-		// On cherche le premier index où la valeur est >= au prix
+		// Asks are sorted low to high: find the first price >= this one
 		idx := sort.Search(len(ob.askPrices), func(i int) bool {
 			return ob.askPrices[i] >= price
 		})
@@ -79,7 +74,7 @@ func (ob *OrderBook) RemovePrice(price uint64, isBuy bool) {
 	if isBuy {
 		for i, p := range ob.bidPrices {
 			if p == price {
-				// Suppression : on retire l'élément en shiftant les autres
+				// Remove the price, shifting the rest left
 				ob.bidPrices = append(ob.bidPrices[:i], ob.bidPrices[i+1:]...)
 				break
 			}
@@ -93,8 +88,6 @@ func (ob *OrderBook) RemovePrice(price uint64, isBuy bool) {
 		}
 	}
 }
-
-
 
 func (ob *OrderBook) matchBuy(o *Order) []Fill {
 	var fills []Fill
@@ -114,7 +107,7 @@ func (ob *OrderBook) matchBuy(o *Order) []Fill {
 				matchedQty := tmp.Quantity
 				limit.Pop()
 				o.Quantity -= matchedQty
-				tmp.Quantity = 0 // FIX: Set maker quantity to 0 when fully matched
+				tmp.Quantity = 0 // fully matched
 				delete(ob.orders, tmp.Id)
 				if tmp.DBOrderID > 0 {
 					delete(ob.ordersByDBID, tmp.DBOrderID)
@@ -163,7 +156,7 @@ func (ob *OrderBook) matchSell(o *Order) []Fill {
 				matchedQty := tmp.Quantity
 				limit.Pop()
 				o.Quantity -= matchedQty
-				tmp.Quantity = 0 // FIX: Set maker quantity to 0 when fully matched
+				tmp.Quantity = 0 // fully matched
 				delete(ob.orders, tmp.Id)
 				if tmp.DBOrderID > 0 {
 					delete(ob.ordersByDBID, tmp.DBOrderID)
@@ -212,7 +205,6 @@ func (ob *OrderBook) placeMakerOrder(o *Order) {
 		ob.addPrice(o.Price, o.IsBuy)
 	}
 
-
 	limit.AddOrder(o)
 
 	ob.orders[o.Id] = o
@@ -221,12 +213,15 @@ func (ob *OrderBook) placeMakerOrder(o *Order) {
 	}
 }
 
-
-
+// ProcessOrder matches o against the book and rests any remainder.
 func (ob *OrderBook) ProcessOrder(o *Order) []Fill {
 	ob.mu.Lock()
 	defer ob.mu.Unlock()
+	return ob.processLocked(o)
+}
 
+// processLocked is ProcessOrder for callers that already hold ob.mu.
+func (ob *OrderBook) processLocked(o *Order) []Fill {
 	var fills []Fill
 
 	if o.IsBuy {

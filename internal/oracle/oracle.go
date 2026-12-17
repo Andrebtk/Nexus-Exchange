@@ -10,14 +10,11 @@ import (
 	"github.com/twelvedata/twelvedata-go/twelvedata"
 )
 
-
-
 type PriceOracle struct {
 	mu       sync.RWMutex
 	prices   map[string]float64
 	tdClient *twelvedata.APIClient
 }
-
 
 // NewPriceOracle creates an oracle. With an empty or invalid API key it has no
 // client: GetPrice reports no prices and callers fall back to their defaults.
@@ -35,7 +32,6 @@ func NewPriceOracle(apiKey string) *PriceOracle {
 	return po
 }
 
-
 func (po *PriceOracle) GetPrice(symbol string) (float64, bool) {
 	po.mu.RLock()
 	defer po.mu.RUnlock()
@@ -43,13 +39,11 @@ func (po *PriceOracle) GetPrice(symbol string) (float64, bool) {
 	return price, exists
 }
 
-
 func (po *PriceOracle) SetPrice(symbol string, price float64) {
 	po.mu.Lock()
 	defer po.mu.Unlock()
 	po.prices[symbol] = price
 }
-
 
 func (po *PriceOracle) fetchRealPrice(symbol string) (float64, error) {
 	if po.tdClient == nil {
@@ -71,7 +65,6 @@ func (po *PriceOracle) fetchRealPrice(symbol string) (float64, error) {
 	return price, nil
 }
 
-
 func (po *PriceOracle) RunPriceUpdater(symbols []string) {
 	ticker := time.NewTicker(1 * time.Minute)
 	i := 0
@@ -84,7 +77,6 @@ func (po *PriceOracle) RunPriceUpdater(symbols []string) {
 		time.Sleep(2 * time.Second)
 	}
 
-	
 	for {
 		<-ticker.C
 

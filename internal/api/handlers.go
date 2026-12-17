@@ -1,26 +1,27 @@
 package api
 
 import (
-	"Nexus/internal/database"
 	"Nexus/internal/engine"
 	"Nexus/internal/services"
+	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
-func TestingHttp(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
-		"message": "testing",
-	})
+// HealthHandler is a liveness check for the hosting platform.
+func HealthHandler(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
-func GetExchangeTickets(ex *engine.Exchange) gin.HandlerFunc {
+func GetTickersHandler(ex *engine.Exchange) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tickers := ex.GetTickers()
 
@@ -78,6 +79,14 @@ func GetOrderBookHandler(ex *engine.Exchange) gin.HandlerFunc {
 			"spread": spread,
 		})
 	}
+}
+
+// orderErrorStatus maps an order placement error to an HTTP status.
+func orderErrorStatus(err error) int {
+	if errors.Is(err, services.ErrSelfTrade) {
+		return http.StatusConflict
+	}
+	return http.StatusBadRequest
 }
 
 // authUserID returns the user ID set by JWTAuthMiddleware.
@@ -156,7 +165,7 @@ func GetOrderHistoryHandler(orderService *services.OrderService) gin.HandlerFunc
 	}
 }
 
-func PlaceOrderHandler(ex *engine.Exchange, postgresUserService *services.PostgresUserService, orderService *services.OrderService) gin.HandlerFunc {
+func PlaceOrderHandler(ex *engine.Exchange, orderService *services.OrderService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var order struct {
 			Symbol   string  `json:"symbol"`
@@ -172,6 +181,12 @@ func PlaceOrderHandler(ex *engine.Exchange, postgresUserService *services.Postgr
 
 		if order.Symbol == "" || order.Quantity <= 0 || order.Price <= 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid order parameters: symbol, quantity and price are required"})
+			return
+		}
+		// The engine matches whole-dollar prices; a fractional price would be
+		// charged in full but matched truncated, losing the cents.
+		if order.Price != math.Trunc(order.Price) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Price must be a whole number of dollars"})
 			return
 		}
 
@@ -191,7 +206,7 @@ func PlaceOrderHandler(ex *engine.Exchange, postgresUserService *services.Postgr
 			var err error
 			dbOrder, err = orderService.PlaceBuyOrderAtomically(userIDInt, order.Symbol, order.Quantity, order.Price)
 			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				c.JSON(orderErrorStatus(err), gin.H{"error": err.Error()})
 				return
 			}
 			dbOrderID = dbOrder.ID
@@ -201,14 +216,14 @@ func PlaceOrderHandler(ex *engine.Exchange, postgresUserService *services.Postgr
 			var err error
 			dbOrder, err = orderService.PlaceSellOrderAtomically(userIDInt, order.Symbol, order.Quantity, order.Price)
 			if err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				c.JSON(orderErrorStatus(err), gin.H{"error": err.Error()})
 				return
 			}
 			dbOrderID = dbOrder.ID
 			log.Printf("INFO: Created order %d in database for user %d", dbOrderID, userIDInt)
 		}
 
-		// Create and add order to the exchange
+		// Hand the order to the matching engine
 		engineOrder := &engine.Order{
 			Id:        fmt.Sprintf("order_%d", dbOrderID), // unique: DB primary key
 			Symbol:    order.Symbol,
@@ -217,12 +232,10 @@ func PlaceOrderHandler(ex *engine.Exchange, postgresUserService *services.Postgr
 			Price:     uint64(order.Price),
 			TimeStamp: time.Now(),
 			UserID:    userID,
-			DBOrderID: dbOrderID, // Store the database order ID
+			DBOrderID: dbOrderID,
 		}
 
-		log.Printf("DEBUG: Passing order %s to exchange engine, dbOrderID=%d", engineOrder.Id, engineOrder.DBOrderID)
 		ex.RouteOrder(engineOrder)
-		log.Printf("DEBUG: Exchange engine processing completed for order %s", engineOrder.Id)
 
 		c.JSON(http.StatusOK, gin.H{
 			"message": "Order placed successfully",
@@ -390,31 +403,21 @@ func GetStockOwnershipHandler(postgresUserService *services.PostgresUserService,
 
 		userID := userIDInterface.(int)
 
-		// Get all symbols that the user has traded
-		symbols, err := postgresUserService.GetAllTradedSymbols(userID)
+		holdings, err := postgresUserService.GetHoldings(userID)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch stock ownership"})
 			return
 		}
 
-		// Build stock ownership map
+		// Report shares available to sell: owned minus those in open sell orders.
 		stockOwnership := make(map[string]int)
-		for _, symbol := range symbols {
-			// Calculate ownership for this symbol
-			quantity, err := postgresUserService.GetStockQuantity(userID, symbol)
-			if err != nil {
-				continue
-			}
-
-			// Get reserved quantity in active sell orders
+		for symbol, owned := range holdings {
 			reserved, err := orderService.GetActiveSellQuantity(userID, symbol)
 			if err != nil {
-				reserved = 0
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to fetch stock ownership"})
+				return
 			}
-
-			// Show available quantity (owned - reserved)
-			available := quantity - reserved
-			if available > 0 {
+			if available := owned - reserved; available > 0 {
 				stockOwnership[symbol] = available
 			}
 		}
@@ -426,72 +429,81 @@ func GetStockOwnershipHandler(postgresUserService *services.PostgresUserService,
 	}
 }
 
+// defaultAllowedOrigins is used when ALLOWED_ORIGIN is not set.
+const defaultAllowedOrigins = "http://localhost:5173,https://nexus-trading-app.vercel.app"
+
+// CORSMiddleware allows browser requests only from the origins listed in
+// ALLOWED_ORIGIN (comma-separated). Set it to "*" to allow any origin.
 func CORSMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		// Get allowed origin from environment variable, default to wildcard for local development
-		allowedOrigin := os.Getenv("ALLOWED_ORIGIN")
-		if allowedOrigin == "" {
-			// Default to wildcard for local development
-			allowedOrigin = "*"
+	raw := os.Getenv("ALLOWED_ORIGIN")
+	if raw == "" {
+		raw = defaultAllowedOrigins
+	}
+	allowAll := false
+	allowed := make(map[string]bool)
+	for _, o := range strings.Split(raw, ",") {
+		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		if o == "*" {
+			allowAll = true
+		} else if o != "" {
+			allowed[o] = true
 		}
-		c.Writer.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+	}
+
+	return func(c *gin.Context) {
+		origin := c.GetHeader("Origin")
+		h := c.Writer.Header()
+		h.Add("Vary", "Origin")
+		if allowAll {
+			h.Set("Access-Control-Allow-Origin", "*")
+		} else if allowed[origin] {
+			h.Set("Access-Control-Allow-Origin", origin)
+		}
+		h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
 		if c.Request.Method == "OPTIONS" {
-			c.AbortWithStatus(204)
+			c.AbortWithStatus(http.StatusNoContent)
 			return
 		}
-
 		c.Next()
 	}
 }
 
-func StartAPI(ex *engine.Exchange, pls *services.ProfitLossService, postgresUserService *services.PostgresUserService) {
+func StartAPI(ex *engine.Exchange, orderService *services.OrderService, userService *services.PostgresUserService) {
 	router := gin.Default()
 	router.SetTrustedProxies(nil)
-
 	router.Use(CORSMiddleware())
 
 	// Public routes
-	router.GET("/testing", TestingHttp)
-	router.GET("/tickers", GetExchangeTickets(ex))
+	router.GET("/health", HealthHandler)
+	router.GET("/testing", HealthHandler) // kept for existing health checks
+	router.GET("/tickers", GetTickersHandler(ex))
 	router.GET("/book", GetOrderBookHandler(ex))
 	router.GET("/current-prices", GetCurrentStockPricesHandler(ex))
 
-	// Order management routes (all require authentication)
-	orderService := services.NewOrderService(database.DB)
+	// Order routes (require authentication)
 	router.GET("/orders/active", JWTAuthMiddleware(), GetActiveOrdersHandler(orderService))
 	router.GET("/orders/history", JWTAuthMiddleware(), GetOrderHistoryHandler(orderService))
-	router.GET("/profit-loss", JWTAuthMiddleware(), GetProfitLossHandler(postgresUserService))
-	router.POST("/order", JWTAuthMiddleware(), PlaceOrderHandler(ex, postgresUserService, orderService))
-	router.POST("/orders/:id/cancel", JWTAuthMiddleware(), CancelOrderHandler(ex, orderService, postgresUserService))
+	router.GET("/profit-loss", JWTAuthMiddleware(), GetProfitLossHandler(userService))
+	router.POST("/order", JWTAuthMiddleware(), PlaceOrderHandler(ex, orderService))
+	router.POST("/orders/:id/cancel", JWTAuthMiddleware(), CancelOrderHandler(ex, orderService, userService))
 
 	// Authentication routes
 	authGroup := router.Group("/auth")
 	{
-		authGroup.POST("/register", RegisterHandler(postgresUserService))
-		authGroup.POST("/login", LoginHandler(postgresUserService))
-		authGroup.GET("/me", JWTAuthMiddleware(), MeHandler(postgresUserService))
-		authGroup.GET("/profile", JWTAuthMiddleware(), ProfileHandler(postgresUserService))
-		authGroup.GET("/stock-ownership", JWTAuthMiddleware(), GetStockOwnershipHandler(postgresUserService, orderService))
+		authGroup.POST("/register", RegisterHandler(userService))
+		authGroup.POST("/login", LoginHandler(userService))
+		authGroup.GET("/me", JWTAuthMiddleware(), MeHandler(userService))
+		authGroup.GET("/profile", JWTAuthMiddleware(), ProfileHandler(userService))
+		authGroup.GET("/stock-ownership", JWTAuthMiddleware(), GetStockOwnershipHandler(userService, orderService))
 	}
-
-	/*
-		// Protected routes (example)
-		protectedGroup := router.Group("/protected")
-		protectedGroup.Use(JWTAuthMiddleware())
-		{
-			// Add protected routes here
-		}
-	*/
 
 	port := os.Getenv("PORT")
 	if port == "" {
-		port = "8080" // Port par défaut pour le développement local
+		port = "8080"
 	}
-
-	// Remplacer router.Run("localhost:8080") par :
-	router.Run("0.0.0.0:" + port)
-
+	if err := router.Run("0.0.0.0:" + port); err != nil {
+		log.Fatalf("HTTP server stopped: %v", err)
+	}
 }

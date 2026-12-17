@@ -2,6 +2,7 @@ package engine
 
 import (
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -295,6 +296,7 @@ func TestCancelOrder(t *testing.T) {
 		t.Errorf("Expected second cancellation to return nil")
 	}
 }
+
 // TestSnapshotConcurrentWithMatching guards against the API reading the book
 // maps while the engine mutates them (run with -race).
 func TestSnapshotConcurrentWithMatching(t *testing.T) {
@@ -333,6 +335,50 @@ func TestSnapshotConcurrentWithMatching(t *testing.T) {
 			return
 		default:
 			ob.Snapshot()
+		}
+	}
+}
+
+// TestRouteOrderConcurrentSymbols routes bot and user orders on several
+// symbols from many goroutines while reading the books (run with -race).
+func TestRouteOrderConcurrentSymbols(t *testing.T) {
+	ex := NewExchange(nil, nil, nil, nil)
+	symbols := []string{"AAPL", "MSFT", "NVDA", "TSLA"}
+
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < 500; i++ {
+				user := "42"
+				if i%2 == 0 {
+					user = botUserID
+				}
+				ex.RouteOrder(&Order{
+					Id:       fmt.Sprintf("w%d_%d", w, i),
+					Symbol:   symbols[(w+i)%len(symbols)],
+					UserID:   user,
+					IsBuy:    i%3 == 0,
+					Quantity: 1 + i%7,
+					Price:    uint64(95 + i%10),
+				})
+				if ob := ex.GetOrderBook(symbols[i%len(symbols)]); ob != nil {
+					ob.Snapshot()
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	for _, sym := range symbols {
+		ob := ex.GetOrderBook(sym)
+		if ob == nil {
+			t.Fatalf("no book for %s", sym)
+		}
+		bids, asks := ob.Snapshot()
+		if len(bids) > 0 && len(asks) > 0 && bids[0].Price >= asks[0].Price {
+			t.Fatalf("%s book is crossed: best bid %d >= best ask %d", sym, bids[0].Price, asks[0].Price)
 		}
 	}
 }

@@ -1,12 +1,9 @@
-package engine 
-
-
-
+package engine
 
 type Limit struct {
-	Price uint64
+	Price            uint64
 	doubleLinkedList OrderQueue
-	TotalVolume int 
+	TotalVolume      int
 }
 
 func NewLimit(price uint64) *Limit {

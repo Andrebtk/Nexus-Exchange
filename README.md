@@ -1,59 +1,58 @@
 # Nexus — High-Performance Matching Engine
 
-A full-stack exchange simulator featuring a high-performance Go limit-order-book matching engine (FIFO price-time priority) with REST + WebSocket APIs, PostgreSQL persistence, a live price oracle (Twelve Data), background market-maker bots, and a React trading UI.
+A full-stack exchange simulator featuring a high-performance Go limit-order-book matching engine (FIFO price-time priority) with a REST API, PostgreSQL persistence, a live price oracle (Twelve Data), background market-maker bots, and a React trading UI.
 
 
 Live: https://nexus-trading-app.vercel.app/
 ## Features
 
 ### Core Trading Engine
-- **Limit Order Book**: Strict FIFO price-time priority matching engine.
-- **Order Management**: Market and limit orders, order queues, and real-time execution.
-- **Cost-Basis & P&L**: FIFO realized P&L accounting and cost-basis tracking per user.
+- **Limit Order Book**: Strict FIFO price-time priority matching engine, one book per symbol with its own lock so symbols match in parallel.
+- **Order Management**: Limit orders with partial fills, cancellation with refunds, self-trade prevention.
+- **Cost-Basis & P&L**: Average-cost basis per user and symbol, with realized P&L on every sell.
 - **Live Price Oracle**: Real-time market data feed powered by Twelve Data.
 - **Market-Maker Bots**: Automated background bots providing liquidity based on oracle prices.
 
 ### Frontend & UI
 - **Modern Stack**: React 19, React Router, Vite 8.
 - **Charting**: High-performance data visualization using Recharts (D3 under the hood).
-- **Real-Time Data**: WebSocket integration for live order book and portfolio updates.
+- **Live Data**: The order book, chart and portfolio refresh by polling the REST API.
 
 ### Backend Infrastructure
-- **Go Backend**: High-performance core (`internal/engine/exchange.go` entry point).
-- **PostgreSQL**: Reliable persistence for users, orders, and transactions.
-- **Architecture Diagrams**: Generated dynamically via `archi.py` (Graphviz).
+- **Go Backend**: Gin HTTP server; the matching core starts at `Exchange.RouteOrder` in `internal/engine/exchange.go`.
+- **PostgreSQL**: Persistence for users, orders (with filled quantity), holdings and transactions; the in-memory books are rebuilt from open orders on startup.
+- **Security**: JWT auth (HS256), bcrypt passwords, per-user authorization on every order endpoint, failed-login limiting, CORS allow-list.
 
 ## 🏗️ Architecture
 
-The architecture revolves around a single entry point `Exchange.RouteOrder` which matches orders and settles balances.
+Orders enter through `Exchange.RouteOrder`, which matches them in the symbol's order book. Each fill is queued to a settlement worker that updates balances, holdings and order status in PostgreSQL.
 
-- **OrderBook**: Composed of `bidPrices`/`askPrices` slices, routing to per-price `Limit` containers.
-- **Limit**: Holds an `OrderQueue` enforcing FIFO priority.
-- **Oracle**: Consumes external live price feeds for market-maker bots.
-
-*(Architecture diagrams are generated automatically using `archi.py` as the source of truth.)*
+- **OrderBook**: Sorted `bidPrices`/`askPrices` slices pointing to per-price `Limit` containers, guarded by a per-book lock.
+- **Limit**: Holds an `OrderQueue` (doubly linked list) enforcing FIFO priority.
+- **Settlement**: A single worker applies fills in order; balances are reserved when a buy is placed and refunded on better fills or cancellation.
+- **Oracle**: Caches Twelve Data prices that the market-maker bots quote around.
 
 ## 🛠️ Technology Stack
 
-- **Backend**: Go (REST + WebSocket), PostgreSQL
-- **Frontend**: React 19, Vite 8, Recharts
-- **Tooling**: Graphviz (`archi.py`)
+- **Backend**: Go, Gin (REST), PostgreSQL
+- **Frontend**: React 19, React Router, Vite 8, Recharts
 
 ## 📂 Project Structure
 
 ```text
-├── cmd/api/                 # main.go — service wiring, HTTP/WS server bootstrap
+├── cmd/api/                 # main.go — service wiring, market-maker bots, server start
 ├── internal/
-│   ├── api/                 # REST + WS handlers (handlers.go, auth_handlers.go)
-│   ├── database/            # Database connection pool (database.go)
-│   ├── engine/              # Matching core (orderbook.go, limit.go, exchange.go)
-│   ├── models/              # Data structures (user.go, transaction.go)
+│   ├── api/                 # REST handlers and auth (handlers.go, auth_handlers.go)
+│   ├── database/            # Connection, schema and migrations (database.go)
+│   ├── engine/              # Matching core (exchange.go, orderbook.go, limit.go)
+│   ├── models/              # Request/response types (postgres_user.go)
 │   ├── oracle/              # Twelve Data live price feed (oracle.go)
-│   └── services/            # Business logic (cost-basis, P&L, transactions)
+│   └── services/            # Orders, users, cost basis, transactions
 ├── nexus-ui/                # Frontend application
-│   ├── src/components/      # Trading UI components
-│   └── src/context/         # React context providers
-├── archi.py                 # Graphviz architecture diagram generator
+│   ├── src/pages/           # Trading and profile pages
+│   ├── src/components/      # UI components (trading/ holds the trading page parts)
+│   ├── src/hooks/           # Data-fetching hooks (market data, P&L, holdings)
+│   └── src/context/         # Auth provider and useAuth hook
 ```
 
 ## 🚀 Getting Started
@@ -74,7 +73,7 @@ The architecture revolves around a single entry point `Exchange.RouteOrder` whic
 2. **Database Setup:**
    ```bash
    createdb nexus
-   # Run migrations/schema setup as needed
+   # Tables and migrations are applied automatically when the backend starts
    ```
 
 3. **Environment Configuration:**
@@ -96,10 +95,10 @@ The architecture revolves around a single entry point `Exchange.RouteOrder` whic
    ```
 
 ## 🚧 Known Limitations / Roadmap
-- Optimization needed for O(N) slice-based price-level removal in `orderbook.go`.
-- Synchronous Postgres writes inside the hot path (`RouteOrder`) need decoupling.
-- Float64/uint64 mixing for currency requires normalization for precision safety.
-- Hardcoded fallback user balance in `exchange.go` currently bypasses real validation.
+- Settlement of a fill is several Postgres statements rather than one transaction, and fills queued in memory are lost if the server stops mid-way.
+- Price-level removal in `orderbook.go` is O(N) over the sorted price slice.
+- Prices are whole dollars; money is stored as `DECIMAL` but computed as `float64`.
+- The UI polls the API; a WebSocket feed would cut latency and load.
 
 ## 📄 License
 This project is licensed under the MIT License.

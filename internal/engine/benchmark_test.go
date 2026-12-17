@@ -25,14 +25,14 @@ type orderTemplate struct {
 func BenchmarkRouteOrder(b *testing.B) {
 	log.SetOutput(io.Discard)
 
-	ex := NewExchange(nil, nil, nil, nil, nil, nil)
+	ex := NewExchange(nil, nil, nil, nil)
 
 	const numTemplates = 1000000
 	templates := make([]orderTemplate, numTemplates)
 	symbols := []string{"AAPL", "MSFT", "TSLA", "NVDA"}
 
 	for i := 0; i < numTemplates; i++ {
-		// FIX: side is now independent of symbol. Previously isBuy came
+		// Side is independent of symbol. If isBuy came
 		// from i%2 while symbol came from i%4 - since 2 divides 4, every
 		// symbol only ever saw one side, so zero matches were possible.
 		isBuy := rand.Intn(2) == 0
@@ -62,7 +62,7 @@ func BenchmarkRouteOrder(b *testing.B) {
 			id := atomic.AddInt64(&idCounter, 1)
 			atomic.AddInt64(&submittedQty, int64(t.Quantity))
 
-			// FIX: allocate a fresh Order per iteration instead of reusing
+			// Allocate a fresh Order per iteration instead of reusing
 			// pointers into a pre-built array. RouteOrder/ProcessOrder
 			// mutate Quantity in place, so a "used" order fed back in on
 			// a later iteration (or later calibration pass) isn't

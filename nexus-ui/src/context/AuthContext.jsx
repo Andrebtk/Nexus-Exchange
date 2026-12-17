@@ -1,10 +1,7 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Auth } from '../components/Auth';
-
-const API_URL = import.meta.env.VITE_API_URL || "https://nexus-backend-bncw.onrender.com";
-
-
-const AuthContext = createContext();
+import { API_URL } from '../config';
+import { AuthContext } from './useAuth';
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -88,8 +85,4 @@ export function AuthProvider({ children }) {
           )}
         </AuthContext.Provider>
       );
-}
-
-export function useAuth() {
-  return useContext(AuthContext);
 }

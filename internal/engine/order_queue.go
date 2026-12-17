@@ -1,6 +1,4 @@
-package engine 
-
-
+package engine
 
 type OrderQueue struct {
 	head *Order
@@ -27,7 +25,6 @@ func (oq *OrderQueue) Remove(o *Order) {
 	if o == nil {
 		return
 	}
-
 
 	if o == oq.head && o == oq.tail {
 		oq.head = nil
@@ -71,7 +68,6 @@ func (oq *OrderQueue) Pop() *Order {
 
 	return result
 }
-
 
 func (oq *OrderQueue) IsEmpty() bool {
 	return oq.head == nil

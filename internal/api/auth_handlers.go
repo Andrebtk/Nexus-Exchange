@@ -3,6 +3,8 @@ package api
 import (
 	"log"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"Nexus/internal/models"
@@ -72,7 +74,61 @@ func RegisterHandler(postgresUserService *services.PostgresUserService) gin.Hand
 	}
 }
 
+const (
+	maxFailedLogins   = 10
+	failedLoginWindow = 15 * time.Minute
+)
+
+// loginLimiter counts failed logins per email to slow down password guessing.
+// It is keyed by email rather than IP because behind a hosting proxy every
+// client can appear to come from the same address.
+type loginLimiter struct {
+	mu       sync.Mutex
+	failures map[string][]time.Time
+}
+
+func newLoginLimiter() *loginLimiter {
+	return &loginLimiter{failures: make(map[string][]time.Time)}
+}
+
+// recent drops expired failures for key and returns how many remain. Caller holds mu.
+func (l *loginLimiter) recent(key string, now time.Time) int {
+	kept := l.failures[key][:0]
+	for _, t := range l.failures[key] {
+		if now.Sub(t) < failedLoginWindow {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) == 0 {
+		delete(l.failures, key)
+	} else {
+		l.failures[key] = kept
+	}
+	return len(kept)
+}
+
+func (l *loginLimiter) blocked(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.recent(key, time.Now()) >= maxFailedLogins
+}
+
+func (l *loginLimiter) fail(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	l.recent(key, now)
+	l.failures[key] = append(l.failures[key], now)
+}
+
+func (l *loginLimiter) reset(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.failures, key)
+}
+
 func LoginHandler(postgresUserService *services.PostgresUserService) gin.HandlerFunc {
+	limiter := newLoginLimiter()
 	return func(c *gin.Context) {
 		var req models.UserLogin
 		if err := c.ShouldBindJSON(&req); err != nil {
@@ -80,12 +136,20 @@ func LoginHandler(postgresUserService *services.PostgresUserService) gin.Handler
 			return
 		}
 
+		key := strings.ToLower(strings.TrimSpace(req.Email))
+		if limiter.blocked(key) {
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": "Too many failed login attempts. Try again in 15 minutes."})
+			return
+		}
+
 		// Authenticate user
 		user, err := postgresUserService.AuthenticateUser(req)
 		if err != nil {
+			limiter.fail(key)
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid email or password"})
 			return
 		}
+		limiter.reset(key)
 
 		// Generate JWT token
 		token, err := generateJWTToken(user.ID)
