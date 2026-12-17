@@ -1,4 +1,4 @@
-const REPO_URL = 'https://github.com/Andrebtk/Nexus---a-high-performance-matching-engine-in-GO';
+const REPO_URL = 'https://github.com/Andrebtk/Nexus-Exchange';
 
 export function Footer() {
   return (

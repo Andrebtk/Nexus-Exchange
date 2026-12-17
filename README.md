@@ -1,6 +1,6 @@
 # Nexus — a limit order book matching engine in Go
 
-[![CI](https://github.com/Andrebtk/Nexus---a-high-performance-matching-engine-in-GO/actions/workflows/ci.yml/badge.svg)](https://github.com/Andrebtk/Nexus---a-high-performance-matching-engine-in-GO/actions/workflows/ci.yml)
+[![CI](https://github.com/Andrebtk/Nexus-Exchange/actions/workflows/ci.yml/badge.svg)](https://github.com/Andrebtk/Nexus-Exchange/actions/workflows/ci.yml)
 
 Nexus is a full-stack stock exchange simulator. A Go matching engine fills limit orders by price-time priority, PostgreSQL keeps accounts and orders, market-maker bots provide liquidity around live prices, and a React trading terminal lets you trade with $1,000 of simulated cash.
 
@@ -145,8 +145,8 @@ All prices and money amounts are **integer cents** (`15025` is $150.25). The ord
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/Andrebtk/Nexus---a-high-performance-matching-engine-in-GO.git
-   cd Nexus---a-high-performance-matching-engine-in-GO
+   git clone https://github.com/Andrebtk/Nexus-Exchange.git
+   cd Nexus-Exchange
    ```
 
 2. **Create the database** (tables and migrations are applied when the backend starts)
