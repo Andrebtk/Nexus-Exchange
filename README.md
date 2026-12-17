@@ -1,108 +1,160 @@
-# Nexus — High-Performance Matching Engine
+# Nexus — a limit order book matching engine in Go
 
-A full-stack exchange simulator featuring a high-performance Go limit-order-book matching engine (FIFO price-time priority) with a REST API, PostgreSQL persistence, a live price oracle (Twelve Data), background market-maker bots, and a React trading UI.
+Nexus is a full-stack stock exchange simulator. A Go matching engine fills limit orders by price-time priority, PostgreSQL keeps accounts and orders, market-maker bots provide liquidity around live prices, and a React trading terminal lets you trade with $1,000 of simulated cash.
 
+**Live demo:** https://nexus-trading-app.vercel.app
 
-Live: https://nexus-trading-app.vercel.app/
+> The backend runs on a free hosting plan and sleeps when idle. On a first visit it can take up to a minute to wake up; the chart and order book fill in on their own once it responds.
+
 ## Features
 
-### Core Trading Engine
-- **Limit Order Book**: Strict FIFO price-time priority matching engine, one book per symbol with its own lock so symbols match in parallel.
-- **Order Management**: Limit orders with partial fills, cancellation with refunds, self-trade prevention.
-- **Cost-Basis & P&L**: Average-cost basis per user and symbol, with realized P&L on every sell.
-- **Live Price Oracle**: Real-time market data feed powered by Twelve Data.
-- **Market-Maker Bots**: Automated background bots providing liquidity based on oracle prices.
+### Matching engine
+- **Limit order book** with strict price-time (FIFO) priority, one book per symbol.
+- **Per-symbol locking**: each book has its own lock, so orders on different symbols are matched in parallel.
+- **Partial fills, cancellation and refunds**: buy orders reserve cash up front; better-priced fills and cancellations refund the difference.
+- **Self-trade prevention**: an order that would match the same user's resting order is rejected.
+- **Average-cost P&L**: cost basis per user and symbol, with realized profit and loss on every sell.
+- **Market-maker bots** quote around prices from a [Twelve Data](https://twelvedata.com) feed (or fixed fallback prices without an API key).
+- **Restart safe**: the in-memory books are rebuilt from open orders in PostgreSQL on startup.
 
-### Frontend & UI
-- **Modern Stack**: React 19, React Router, Vite 8.
-- **Charting**: High-performance data visualization using Recharts (D3 under the hood).
-- **Live Data**: The order book, chart and portfolio refresh by polling the REST API.
+### Trading UI
+- Trading terminal with symbol tabs, best bid / ask / spread, a live mid-price chart, an order book with depth bars, and a limit order form.
+- Open orders (with one-click cancel), account summary and positions on the same screen; a portfolio page with full order history.
+- Market-data connection indicator and a first-visit notice about the free-tier cold start.
+- Responsive layout that fills the window on desktop and stacks on tablet and phone.
 
-### Backend Infrastructure
-- **Go Backend**: Gin HTTP server; the matching core starts at `Exchange.RouteOrder` in `internal/engine/exchange.go`.
-- **PostgreSQL**: Persistence for users, orders (with filled quantity), holdings and transactions; the in-memory books are rebuilt from open orders on startup.
-- **Security**: JWT auth (HS256), bcrypt passwords, per-user authorization on every order endpoint, failed-login limiting, CORS allow-list.
+### Security
+- JWT authentication (HS256 only) and bcrypt password hashing.
+- Every order endpoint takes the user from the token, never from the request body.
+- Failed-login limiting per email, a CORS allow-list, and no secrets in the repository.
 
-## 🏗️ Architecture
+## Performance
 
-Orders enter through `Exchange.RouteOrder`, which matches them in the symbol's order book. Each fill is queued to a settlement worker that updates balances, holdings and order status in PostgreSQL.
+Benchmarks run the engine with no database behind it, on an order flow where about half the volume trades and the book stays a steady size. Results on an Apple M1 (8 cores), median of 6 runs:
 
-- **OrderBook**: Sorted `bidPrices`/`askPrices` slices pointing to per-price `Limit` containers, guarded by a per-book lock.
-- **Limit**: Holds an `OrderQueue` (doubly linked list) enforcing FIFO priority.
-- **Settlement**: A single worker applies fills in order; balances are reserved when a buy is placed and refunded on better fills or cancellation.
-- **Oracle**: Caches Twelve Data prices that the market-maker bots quote around.
+| Benchmark | ns / order | Orders / second |
+|---|---|---|
+| Order book only, 1 goroutine | 207 | ~4.8M |
+| Order book only, 8 goroutines, 4 symbols | 201 | ~5.0M |
+| Order book only, 8 goroutines, 1 symbol | 331 | ~3.0M |
+| Full `RouteOrder` path, 1 goroutine | 345 | ~2.9M |
+| Full `RouteOrder` path, 8 goroutines, 4 symbols | 419 | ~2.4M |
 
-## 🛠️ Technology Stack
+Every case uses 3 allocations (~190 bytes) per order. The full path includes handing each fill to the settlement goroutine. Run them with:
 
-- **Backend**: Go, Gin (REST), PostgreSQL
-- **Frontend**: React 19, React Router, Vite 8, Recharts
-
-## 📂 Project Structure
-
-```text
-├── cmd/api/                 # main.go — service wiring, market-maker bots, server start
-├── internal/
-│   ├── api/                 # REST handlers and auth (handlers.go, auth_handlers.go)
-│   ├── database/            # Connection, schema and migrations (database.go)
-│   ├── engine/              # Matching core (exchange.go, orderbook.go, limit.go)
-│   ├── models/              # Request/response types (postgres_user.go)
-│   ├── oracle/              # Twelve Data live price feed (oracle.go)
-│   └── services/            # Orders, users, cost basis, transactions
-├── nexus-ui/                # Frontend application
-│   ├── src/pages/           # Trading and profile pages
-│   ├── src/components/      # UI components (trading/ holds the trading page parts)
-│   ├── src/hooks/           # Data-fetching hooks (market data, P&L, holdings)
-│   └── src/context/         # Auth provider and useAuth hook
+```bash
+go test -run '^$' -bench . -benchmem ./internal/engine/
 ```
 
-## 🚀 Getting Started
+## Architecture
+
+```text
+React UI ──REST──▶ Gin API ──▶ Exchange.RouteOrder ──▶ OrderBook (one per symbol)
+                     │                                      │ fills
+                     ▼                                      ▼
+                 PostgreSQL ◀──────────────────── settlement worker
+```
+
+- **Exchange** (`internal/engine/exchange.go`) routes each order to its symbol's book. Fills are queued, in order, to a single settlement worker that updates balances, holdings, P&L and order status.
+- **OrderBook** keeps sorted `bidPrices` / `askPrices` slices that point to per-price **Limit** levels. Each level holds a doubly linked FIFO queue of orders.
+- **Orders** are stored with their original quantity and a `filled_quantity`, so partial fills survive restarts.
+- **Oracle** (`internal/oracle`) caches Twelve Data prices that the bots quote around.
+
+## API
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/health` | | Health check |
+| GET | `/tickers` | | Symbols with an order book |
+| GET | `/book?symbol=AAPL` | | Order book snapshot and spread |
+| GET | `/current-prices` | | Best bid per symbol |
+| POST | `/auth/register`, `/auth/login` | | Create an account / log in, returns a JWT |
+| GET | `/auth/me`, `/auth/profile` | JWT | Current user |
+| GET | `/auth/stock-ownership` | JWT | Shares available to sell |
+| POST | `/order` | JWT | Place a limit order (`symbol`, `isBuy`, `price`, `quantity`) |
+| POST | `/orders/:id/cancel` | JWT | Cancel an open order |
+| GET | `/orders/active`, `/orders/history` | JWT | Open orders / last 50 orders |
+| GET | `/profit-loss` | JWT | Realized profit, loss and net |
+
+## Tech stack
+
+- **Backend:** Go 1.25, Gin, PostgreSQL (`lib/pq`), golang-jwt, bcrypt
+- **Frontend:** React 19, React Router 7, Vite 8, Recharts
+- **Hosting:** Render (API), Supabase (PostgreSQL), Vercel (frontend)
+
+## Project structure
+
+```text
+├── cmd/api/                  # main.go: service wiring, market-maker bots, server start
+├── internal/
+│   ├── api/                  # REST handlers, auth, CORS
+│   ├── database/             # Connection, schema and migrations
+│   ├── engine/               # Matching engine, tests and benchmarks
+│   ├── models/               # Request / response types
+│   ├── oracle/               # Twelve Data price feed
+│   └── services/             # Orders, users, cost basis, transactions
+└── nexus-ui/                 # React frontend
+    └── src/
+        ├── pages/            # Trading and portfolio pages
+        ├── components/       # Shared UI (modal, header, logo) and trading/ panels
+        ├── hooks/            # Polling hooks: market data, orders, P&L, holdings
+        ├── context/          # Auth provider and useAuth
+        └── index.css         # Design tokens and component styles
+```
+
+## Running locally
 
 ### Prerequisites
-- Go 1.20+
-- Node.js 18+
+- Go 1.25+
+- Node.js 20+
 - PostgreSQL 14+
 
-### Installation & Setup
+### Setup
 
-1. **Clone the repository:**
+1. **Clone the repository**
    ```bash
    git clone https://github.com/Andrebtk/Nexus---a-high-performance-matching-engine-in-GO.git
    cd Nexus---a-high-performance-matching-engine-in-GO
    ```
 
-2. **Database Setup:**
+2. **Create the database** (tables and migrations are applied when the backend starts)
    ```bash
    createdb nexus
-   # Tables and migrations are applied automatically when the backend starts
    ```
 
-3. **Environment Configuration:**
+3. **Configure the backend**
    ```bash
    cp .env.example .env
-   # Set JWT_SECRET (required), DATABASE_URL, and optionally TWELVEDATA_API_KEY
    ```
+   Set `JWT_SECRET` (required, e.g. `openssl rand -base64 48`) and `DATABASE_URL`. `TWELVEDATA_API_KEY` is optional.
 
-4. **Run Backend:**
+4. **Start the backend** (port 8080)
    ```bash
-   go run cmd/api/main.go
+   go run ./cmd/api
    ```
 
-5. **Run Frontend:**
+5. **Start the frontend** (port 5173), pointed at the local backend
    ```bash
    cd nexus-ui
+   echo "VITE_API_URL=http://localhost:8080" > .env
    npm install
    npm run dev
    ```
 
-## 🚧 Known Limitations / Roadmap
-- Settlement of a fill is several Postgres statements rather than one transaction, and fills queued in memory are lost if the server stops mid-way.
-- Price-level removal in `orderbook.go` is O(N) over the sorted price slice.
+### Tests
+
+```bash
+go test -race ./...
+```
+
+## Known limitations
+
+- Settling a fill is several PostgreSQL statements rather than one transaction, and fills still queued in memory are lost if the server stops mid-way.
+- Removing an empty price level is O(N) over the sorted price slice.
 - Prices are whole dollars; money is stored as `DECIMAL` but computed as `float64`.
-- The UI polls the API; a WebSocket feed would cut latency and load.
+- The UI polls the API every second; a WebSocket feed would cut latency and load.
+- Only limit orders are supported.
 
-## 📄 License
-This project is licensed under the MIT License.
+## License
 
-## Contact
-
-For questions or support, please open an issue on GitHub.
+MIT

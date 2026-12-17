@@ -37,7 +37,7 @@ export function Header({ status }) {
           {signedIn ? (
             <>
               <div className="divider-v" />
-              <div className="account-chip">
+              <div className="account-chip account-chip--balance">
                 <span className="account-chip__label">Cash balance</span>
                 <span className="account-chip__value num">{formatUSD(user.balance)}</span>
               </div>
